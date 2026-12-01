@@ -1,14 +1,14 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte'
   import { t } from '../i18n.svelte'
-  import { DRIVES, TRASH, crumbs } from '../paths'
+  import { DRIVES, TRASH, basename, crumbs, samePath } from '../paths'
   import {
     addTab, app, closeTab, closeTabs, duplicateTab, goBack, goForward, goToInput, goUp, moveTab, navigate, panes, refresh,
-    reopenTab, type MenuItem, splitPane, closePane,
-    selectTab, settings, startSearch, stopSearch, ui, updateTitle, type Pane,
+    reopenTab, type MenuItem, splitPane, closePane, bookmarks, folderScope, inheritedFrom, restoreView, setDefaultView,
+    setFolderScope, toggleBookmark, selectTab, settings, startSearch, stopSearch, ui, updateTitle, type Pane,
   } from '../store.svelte'
   import FileList from './FileList.svelte'
-  import { foldersPopup } from '../commands'
+  import { foldersPopup, shortcutFor } from '../commands'
   import Glyph from './Glyph.svelte'
 
   let { paneIdx }: { paneIdx: number } = $props()
@@ -153,6 +153,40 @@
     app.menu = { x: e.clientX, y: e.clientY, items }
   }
 
+  // ---------------------------------------------------------------- folder view / bookmark buttons
+  const special = $derived(tab.path === DRIVES || tab.path === TRASH)
+  const scope = $derived(folderScope(tab))
+  const marked = $derived(bookmarks.some((b) => samePath(b.path, tab.path)))
+  const nameOf = (p: string) => basename(p) || p
+  const withKey = (label: string, id: string) => {
+    const k = shortcutFor(id)
+    return k ? `${label} (${k})` : label
+  }
+  const scopeTip = $derived.by(() => {
+    const from = inheritedFrom(tab.path)
+    if (scope === 'this' || scope === 'sub') return t(scope === 'this' ? 'scopeTipThis' : 'scopeTipSub')
+    return scope === 'inherited' && from ? t('scopeTipInherited', { name: nameOf(from) }) : t('scopeTipNone')
+  })
+
+  function scopeMenu(e: MouseEvent) {
+    const r = (e.currentTarget as HTMLElement).getBoundingClientRect()
+    // an ancestor's "with subfolders" view takes over when this folder has none of its own
+    const from = inheritedFrom(tab.path)
+    const item = (s: 'none' | 'this' | 'sub', label: string): MenuItem => ({
+      label, keep: true, run: () => setFolderScope(tab, s),
+      checked: () => { const c = folderScope(tab); return (c === 'inherited' ? 'none' : c) === s },
+    })
+    app.menu = { x: r.left, y: r.bottom, items: [
+      item('none', from ? t('scopeInherited', { name: nameOf(from) }) : t('scopeDefault')),
+      item('this', t('scopeThis')),
+      item('sub', t('scopeSub')),
+      'sep',
+      { label: t('restoreView'), run: () => restoreView(tab) },
+      'sep',
+      { label: t('setAsDefault'), run: () => setDefaultView(tab) },
+    ] }
+  }
+
   const cr = $derived(crumbs(tab.path))
 
   // Keep the deepest folder visible when the path is longer than the bar
@@ -193,6 +227,10 @@
     <button class="icon-btn" disabled={!tab.canFwd} onclick={() => goForward(tab)} title="{t('forward')} (Alt+→)"><Glyph name="forward" /></button>
     <button class="icon-btn" disabled={tab.path === DRIVES} onclick={() => goUp(tab)} title="{t('goUp')} (Alt+↑)"><Glyph name="up" /></button>
     <button class="icon-btn" onclick={() => refresh(tab)} title="{t('refresh')} (F5)"><Glyph name="refresh" /></button>
+    {#if !special}
+      <button class="icon-btn" class:on={scope === 'this' || scope === 'sub'} onclick={scopeMenu} title={withKey(scopeTip, 'folderView')}><Glyph name={scope === 'none' ? 'lockOpen' : 'lock'} /></button>
+      <button class="icon-btn" class:on={marked} onclick={() => toggleBookmark(tab.path)} title={withKey(t(marked ? 'bookmarkRemove' : 'bookmarkAdd'), 'bookmarkAdd')}><Glyph name="star" /></button>
+    {/if}
 
     {#if editing}
       <input class="addr" bind:this={addrInput} bind:value={addrValue} onkeydown={addrKey} onblur={() => (editing = false)} spellcheck="false" />

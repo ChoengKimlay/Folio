@@ -1060,12 +1060,19 @@ export function folderScope(tab: Tab): 'none' | 'this' | 'sub' | 'inherited' {
   return tab.remembered && folderViews[tab.remembered] ? 'inherited' : 'none'
 }
 
+/** The ancestor folder (original case) whose "with subfolders" view applies to `path` when it has none of its own. */
+export function inheritedFrom(path: string): string | null {
+  for (let p = parent(path); p && p !== DRIVES; p = parent(p)) if (folderViews[p.toLowerCase()]?.sub) return p
+  return null
+}
+
 /** Give the tab's folder its own remembered view (`this` / `sub`), or drop it (`none`). */
 export function setFolderScope(tab: Tab, scope: 'none' | 'this' | 'sub') {
-  if (tab.path === DRIVES) return
+  if (tab.path === DRIVES || tab.path === TRASH) return
   const k = tab.path.toLowerCase()
   if (scope === 'none') {
     delete folderViews[k]
+    delete zooms[k] // the default zoom applies again too (not setZoom: that would now hit an ancestor's entry)
     applyFolderView(tab, tab.path)
     return
   }
@@ -1079,6 +1086,7 @@ export function setFolderScope(tab: Tab, scope: 'none' | 'this' | 'sub') {
 
 /** Put the tab back to the default view, sort and zoom (saved into its remembered view, if any). */
 export function restoreView(tab: Tab) {
+  if (tab.path === DRIVES || tab.path === TRASH) return
   setView(tab, settings.view)
   setGroup(tab, settings.groupBy)
   setSort(tab, settings.sortKey, settings.sortDir)
@@ -1087,6 +1095,7 @@ export function restoreView(tab: Tab) {
 
 /** Make the tab's current view, grouping, sort and zoom the default for folders without their own. */
 export function setDefaultView(tab: Tab) {
+  if (tab.path === DRIVES || tab.path === TRASH) return
   Object.assign(settings, { view: viewOf(tab), groupBy: groupOf(tab), sortKey: tab.sortKey, sortDir: tab.sortDir, zoom: zoomOf(tab.path) })
 }
 
@@ -1123,7 +1132,7 @@ export function setSort(tab: Tab, key: SortKey, dir: 1 | -1) {
 
 /** FilePilot's "Cycle folder view": not saved -> this folder -> this folder and subfolders. */
 export function cycleFolderView(tab: Tab) {
-  if (tab.path === DRIVES) return
+  if (tab.path === DRIVES || tab.path === TRASH) return
   const s = folderScope(tab) // 'inherited' counts as none
   const next = s === 'this' ? 'sub' : s === 'sub' ? 'none' : 'this'
   setFolderScope(tab, next)

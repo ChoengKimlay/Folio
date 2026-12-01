@@ -149,9 +149,6 @@
     {#if tab?.space}
       <span class="dim">· {t('free', { x: formatSize(tab.space.free), y: formatSize(tab.space.total) })}</span>
     {/if}
-    {#if tab?.remembered}
-      <span class="dim" title={t('folderView')}>· {t('folderViewSaved')}</span>
-    {/if}
     {#if tab}
       <button class="zoom" onclick={() => setZoom(tab.path, 1)} title={t('zoomReset')}>{t('zoom')} {Math.round(zoomOf(tab.path) * 100)}%</button>
     {/if}
