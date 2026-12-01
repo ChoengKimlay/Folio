@@ -1130,6 +1130,7 @@ export function rememberView(tab: Tab) {
 }
 
 export function setView(tab: Tab, v: ViewMode) {
+  if (tab.path === DRIVES) return // always Details there
   if (tab.remembered) tab.viewMode = v
   else {
     settings.view = v

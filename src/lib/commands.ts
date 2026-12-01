@@ -130,11 +130,13 @@ export const commands: Command[] = [
     label: id as Key,
     keys: [key],
     run: () => {
+      if (tab().path === DRIVES) return
       setView(tab(), 'grid')
       setZoom(tab().path, z)
     },
   })),
-  { id: 'viewMenu', label: 'viewMenu', keys: [], run: () => (app.viewPopup = !app.viewPopup) },
+  // This PC is always Details: no view menu there
+  { id: 'viewMenu', label: 'viewMenu', keys: [], run: () => (app.viewPopup = !app.viewPopup && tab().path !== DRIVES) },
   { id: 'folderView', label: 'folderView', keys: [], run: () => cycleFolderView(tab()) },
   { id: 'restoreView', label: 'restoreView', keys: [], run: () => restoreView(tab()) },
   { id: 'setDefaultView', label: 'setDefaultView', keys: [], run: () => setDefaultView(tab()) },
@@ -383,6 +385,15 @@ export function handleKey(e: KeyboardEvent) {
   if (BROWSER_KEYS.has(keyString(e))) e.preventDefault()
   if (app.dialog || app.palette || app.settingsOpen || app.bulkRename) return
   if (app.menu) return // ContextMenu handles its own keys
+  if (app.viewPopup) {
+    // ViewPopup handles its own keys; only the view shortcuts (Ctrl+Shift+1…6) still apply
+    const cmd = keyMap().get(keyString(e))
+    if (cmd?.id.startsWith('view')) {
+      e.preventDefault()
+      cmd.run()
+    }
+    return
+  }
   if (app.flash) {
     e.preventDefault()
     if (/^Key[A-Z]$/.test(e.code) && !e.ctrlKey && !e.altKey) flashKey(e.code.slice(3).toLowerCase(), e.shiftKey)
