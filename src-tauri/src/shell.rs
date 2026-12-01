@@ -12,7 +12,8 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::Storage::FileSystem::{
     GetFileAttributesW, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_OFFLINE,
-    FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS, FILE_FLAGS_AND_ATTRIBUTES, INVALID_FILE_ATTRIBUTES,
+    FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS, FILE_ATTRIBUTE_RECALL_ON_OPEN, FILE_ATTRIBUTE_REPARSE_POINT,
+    FILE_FLAGS_AND_ATTRIBUTES, INVALID_FILE_ATTRIBUTES,
 };
 use windows::Win32::System::Com::{CoInitializeEx, CoTaskMemFree, CoUninitialize, COINIT_APARTMENTTHREADED};
 use windows::Win32::UI::Controls::{IImageList, ILD_TRANSPARENT};
@@ -240,13 +241,22 @@ unsafe fn icon_rgba(icon: windows::Win32::UI::WindowsAndMessaging::HICON) -> Opt
 
 /// Shell thumbnails as PNG data URLs, keyed by path. Folders get Windows' folder-with-contents
 /// picture; files without a real thumbnail are left out (the UI keeps their type icon).
+/// "" marks a path skipped because reading it could download it: the UI must not read it either.
 #[tauri::command]
 pub async fn thumbnails(paths: Vec<String>, size: u32) -> R<HashMap<String, String>> {
     tauri::async_runtime::spawn_blocking(move || {
         let com = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
         let mut out = HashMap::new();
         for p in paths {
-            if let Some(png) = unsafe { thumb_png(&p, size) } {
+            let attrs = unsafe { GetFileAttributesW(&HSTRING::from(p.as_str())) };
+            if attrs == INVALID_FILE_ATTRIBUTES {
+                continue;
+            }
+            if may_download(attrs) {
+                out.insert(p, String::new());
+                continue;
+            }
+            if let Some(png) = unsafe { thumb_png(&p, size, attrs & FILE_ATTRIBUTE_DIRECTORY.0 != 0) } {
                 let url = format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(png));
                 out.insert(p, url);
             }
@@ -260,15 +270,18 @@ pub async fn thumbnails(paths: Vec<String>, size: u32) -> R<HashMap<String, Stri
     .map_err(es)?
 }
 
-unsafe fn thumb_png(path: &str, size: u32) -> Option<Vec<u8>> {
-    let hpath = HSTRING::from(path);
-    let attrs = GetFileAttributesW(&hpath);
-    // Cloud placeholders: asking for a thumbnail must never download the file
-    if attrs == INVALID_FILE_ATTRIBUTES || attrs & (FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS.0 | FILE_ATTRIBUTE_OFFLINE.0) != 0 {
-        return None;
-    }
-    let flags = if attrs & FILE_ATTRIBUTE_DIRECTORY.0 != 0 { SIIGBF_BIGGERSIZEOK } else { SIIGBF_BIGGERSIZEOK | SIIGBF_THUMBNAILONLY };
-    let factory: IShellItemImageFactory = SHCreateItemFromParsingName(&hpath, None).ok()?;
+/// Asking for a thumbnail must never download a file. Cloud placeholders carry RECALL_* / OFFLINE.
+/// A folder preview reads the folder's children, which we can't see from here when the folder is a
+/// reparse point (cloud sync root, junction, symlink), so those get no preview at all.
+fn may_download(attrs: u32) -> bool {
+    let cloud = FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS.0 | FILE_ATTRIBUTE_RECALL_ON_OPEN.0 | FILE_ATTRIBUTE_OFFLINE.0;
+    let linked_dir = FILE_ATTRIBUTE_DIRECTORY.0 | FILE_ATTRIBUTE_REPARSE_POINT.0;
+    attrs & cloud != 0 || attrs & linked_dir == linked_dir
+}
+
+unsafe fn thumb_png(path: &str, size: u32, is_dir: bool) -> Option<Vec<u8>> {
+    let flags = if is_dir { SIIGBF_BIGGERSIZEOK } else { SIIGBF_BIGGERSIZEOK | SIIGBF_THUMBNAILONLY };
+    let factory: IShellItemImageFactory = SHCreateItemFromParsingName(&HSTRING::from(path), None).ok()?;
     let side = size.min(1024) as i32;
     let bmp = factory.GetImage(SIZE { cx: side, cy: side }, flags).ok()?;
     let mut bm = BITMAP::default();
@@ -290,6 +303,7 @@ unsafe fn thumb_png(path: &str, size: u32) -> Option<Vec<u8>> {
     let mut enc = png::Encoder::new(&mut png, w as u32, h as u32);
     enc.set_color(png::ColorType::Rgba);
     enc.set_depth(png::BitDepth::Eight);
+    enc.set_compression(png::Compression::Fast);
     enc.write_header().ok()?.write_image_data(&px).ok()?;
     Some(png)
 }
@@ -375,5 +389,17 @@ mod tests {
         let mut z = vec![0u8, 0, 0, 0];
         unpremultiply_bgra(&mut z);
         assert_eq!(z, vec![0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn placeholders_and_linked_folders_are_skipped() {
+        let (dir, rp) = (FILE_ATTRIBUTE_DIRECTORY.0, FILE_ATTRIBUTE_REPARSE_POINT.0);
+        assert!(!may_download(FILE_ATTRIBUTE_NORMAL.0));
+        assert!(!may_download(dir));
+        assert!(!may_download(rp)); // hydrated cloud file: still a reparse point, thumbnail is fine
+        assert!(may_download(dir | rp)); // sync root, junction, symlinked folder
+        assert!(may_download(rp | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS.0));
+        assert!(may_download(FILE_ATTRIBUTE_RECALL_ON_OPEN.0));
+        assert!(may_download(FILE_ATTRIBUTE_OFFLINE.0));
     }
 }

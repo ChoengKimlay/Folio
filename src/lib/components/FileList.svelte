@@ -15,7 +15,7 @@
   import { collapseGroups, duplicate, GROUP_LABEL, gridInfo, nativeMenu, shortcutFor, zoomBy } from '../commands'
   import { isWin, samePath, TRASH } from '../paths'
   import FileIcon from './FileIcon.svelte'
-  import { thumb } from '../thumbs.svelte'
+  import { thumb, UNSAFE } from '../thumbs.svelte'
   import Glyph from './Glyph.svelte'
 
   let { tab, paneIdx }: { tab: Tab; paneIdx: number } = $props()
@@ -592,10 +592,10 @@
           <!-- tile minus its 6px gap and 2 x 6px padding -->
           {@const shell = settings.nativeIcons ? thumb(entry, tileW - 18) : ''}
           <div class="thumb">
-            {#if shell}
-              <img class="shell" src={shell} alt="" decoding="async" draggable="false" />
-            {:else if shell === undefined}
+            {#if shell === undefined || shell === UNSAFE}
               <FileIcon {entry} kind={kindFor(entry)} size={Math.round(settings.fontSize * 3.6 * zoom)} />
+            {:else if shell}
+              <img class="shell" src={shell} alt="" decoding="async" draggable="false" />
             {:else if IMAGE_PREVIEW.has(entry.ext)}
               <img src={fileSrc(entry.path)} alt="" loading="lazy" decoding="async" draggable="false" />
             {:else}
