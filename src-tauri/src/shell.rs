@@ -363,7 +363,8 @@ unsafe fn worker_main(rx: Receiver<Req>, ready: Sender<R<isize>>) {
     let mut next = 1u64;
     let mut msg = MSG::default();
     'run: while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
-        if msg.message != WM_WAKE {
+        // WM_APP+1 may also be a shell extension's own message to its window on this thread
+        if msg.message != WM_WAKE || msg.hwnd != hwnd {
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
             continue;

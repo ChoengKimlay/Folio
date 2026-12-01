@@ -6,7 +6,8 @@
   import Glyph from './Glyph.svelte'
 
   type Item = Exclude<MenuItem, 'sep'>
-  type Level = { id: number; items: MenuItem[]; x: number; y: number; active: number }
+  /** `max`: height cap (px) once late items arrive, so the menu doesn't move */
+  type Level = { id: number; items: MenuItem[]; x: number; y: number; active: number; max?: number }
 
   const menu = app.menu!
   // `root` is the live (proxied) list: items appended after opening (Windows shell items) show up
@@ -35,7 +36,7 @@
   async function setQuery(v: string) {
     q = v
     const items = ranked(v)
-    levels = [Object.assign(levels[0], { items, active: v && items.length ? 0 : -1, x: ox, y: oy })]
+    levels = [Object.assign(levels[0], { items, active: v && items.length ? 0 : -1, x: ox, y: oy, max: undefined })]
     await tick()
     if (els[0]) fit(els[0], 0)
   }
@@ -56,8 +57,10 @@
       }
       await tick()
       if (!els[0] || up) return
-      Object.assign(L, { x: ox, y: oy })
-      fit(els[0], 0)
+      // Don't move rows under the pointer: the menu keeps its top and the new rows scroll
+      L.max = innerHeight - L.y - 4
+      const w = els[0].getBoundingClientRect().width
+      if (L.x + w > innerWidth - 4) L.x = Math.max(4, innerWidth - w - 4)
     })
   })
 
@@ -150,7 +153,7 @@
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div class="catch" onpointerdown={close} oncontextmenu={(e) => { e.preventDefault(); close() }}></div>
 {#each levels as L, li (L.id)}
-  <div class="menu" class:searchable={search && !li} role="menu" bind:this={els[li]} use:fit={li} style="left:{L.x}px; top:{L.y}px">
+  <div class="menu" class:searchable={search && !li} role="menu" bind:this={els[li]} use:fit={li} style="left:{L.x}px; top:{L.y}px{L.max ? `; max-height:${L.max}px` : ''}">
     {#if search && !li}
       <div class="find">
         <span class="ic"><Glyph name="search" size={15} /></span>
