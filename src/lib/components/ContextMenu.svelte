@@ -1,17 +1,41 @@
 <script lang="ts">
-  import { onMount } from 'svelte'
-  import { app, type MenuItem } from '../store.svelte'
+  import { onMount, tick } from 'svelte'
+  import { fuzzy } from '../format'
+  import { t } from '../i18n.svelte'
+  import { app, ui, type MenuItem } from '../store.svelte'
   import Glyph from './Glyph.svelte'
 
   type Item = Exclude<MenuItem, 'sep'>
   type Level = { id: number; items: MenuItem[]; x: number; y: number; active: number }
 
+  const { x: ox, y: oy, items: root, search } = app.menu!
   let nextId = 0
-  let levels: Level[] = $state([{ id: nextId++, items: app.menu!.items, x: app.menu!.x, y: app.menu!.y, active: -1 }])
+  let levels: Level[] = $state([{ id: nextId++, items: root, x: ox, y: oy, active: -1 }])
   const els: HTMLDivElement[] = []
+  let q = $state('')
+  let input: HTMLInputElement | undefined = $state()
 
   function close() {
     app.menu = null
+    // The search input held focus: give it back to the list, unless an item already moved it elsewhere
+    const f = document.activeElement
+    if (search && (!f || f === document.body || els[0]?.contains(f))) ui.focusList[app.activePane]()
+  }
+
+  /** Every runnable item, submenus included, labelled with its path ("View › Details"). */
+  const flatten = (items: MenuItem[], path = ''): Item[] =>
+    items.flatMap((it) => (it === 'sep' ? [] : it.items ? flatten(it.items, path + it.label + ' › ') : [{ ...it, label: path + it.label }]))
+  const all = search ? flatten(root) : []
+
+  /** A query swaps the root list for the ranked flat list; level 0 keeps its id so the input keeps focus. */
+  async function setQuery(v: string) {
+    q = v
+    const items = v
+      ? all.map((it) => ({ it, s: fuzzy(v, it.label) })).filter((r) => r.s >= 0).sort((a, b) => b.s - a.s).map((r) => r.it)
+      : root
+    levels = [Object.assign(levels[0], { items, active: v && items.length ? 0 : -1, x: ox, y: oy })]
+    await tick()
+    if (els[0]) fit(els[0], 0)
   }
 
   /** Highlight item i of level li and open its submenu, if it has one. */
@@ -56,16 +80,17 @@
       }
       return -1
     }
+    if (q && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) return // caret moves in the search input
     switch (e.key) {
       case 'Escape':
-        if (li) levels = levels.slice(0, li)
+        if (q) setQuery('')
+        else if (li) levels = levels.slice(0, li)
         else close()
         break
       case 'ArrowDown':
-        L.active = step(1)
-        break
       case 'ArrowUp':
-        L.active = step(-1)
+        L.active = step(e.key === 'ArrowDown' ? 1 : -1)
+        els[li]?.querySelector(`[data-i="${L.active}"]`)?.scrollIntoView({ block: 'nearest' })
         break
       case 'ArrowLeft':
         if (li) levels = levels.slice(0, li)
@@ -89,6 +114,7 @@
   }
 
   onMount(() => {
+    input?.focus()
     window.addEventListener('keydown', onKey, true)
     return () => window.removeEventListener('keydown', onKey, true)
   })
@@ -97,7 +123,14 @@
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div class="catch" onpointerdown={close} oncontextmenu={(e) => { e.preventDefault(); close() }}></div>
 {#each levels as L, li (L.id)}
-  <div class="menu" role="menu" bind:this={els[li]} use:fit={li} style="left:{L.x}px; top:{L.y}px">
+  <div class="menu" class:searchable={search && !li} role="menu" bind:this={els[li]} use:fit={li} style="left:{L.x}px; top:{L.y}px">
+    {#if search && !li}
+      <div class="find">
+        <span class="ic"><Glyph name="search" size={15} /></span>
+        <input bind:this={input} value={q} oninput={(e) => setQuery(e.currentTarget.value)} placeholder={t('searchMenu') + '…'} aria-label={t('searchMenu')} spellcheck="false" />
+        <button class="clear" onclick={close} aria-label={t('close')}><span><Glyph name="close" size={24} /></span></button>
+      </div>
+    {/if}
     {#each L.items as it, i}
       {#if it === 'sep'}
         <div class="sep"></div>
@@ -107,6 +140,7 @@
           data-i={i}
           class:active={L.active === i}
           class:danger={it.danger}
+          onmousedown={(e) => search && e.preventDefault()}
           onpointerenter={(e) => activate(li, i, e.currentTarget)}
           onclick={(e) => (it.items ? activate(li, i, e.currentTarget) : choose(it))}
         >
@@ -174,6 +208,56 @@
   .danger,
   .danger .ic {
     color: var(--danger);
+  }
+  .searchable {
+    --find-h: max(36px, calc(var(--fs) * 2.8));
+    scroll-padding-top: calc(var(--find-h) + 5px);
+  }
+  /* sticky so it stays put while a long result list scrolls; icon lines up with the item icons */
+  .find {
+    position: sticky;
+    top: -5px; /* sticky insets count from inside the menu's 5px padding */
+    z-index: 1;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    height: var(--find-h);
+    margin: -5px -5px 5px;
+    padding-left: 11px;
+    background: var(--bg2);
+    border-bottom: 1px solid var(--border);
+  }
+  .find input {
+    flex: 1;
+    min-width: 0;
+    height: 100%;
+    padding: 0;
+    border: none;
+    background: transparent;
+  }
+  /* list-toolbar style: 40px wide, full height, 24px icon in a 32px circle, red on hover */
+  .find .clear {
+    width: 40px;
+    height: 100%;
+    min-height: 0;
+    padding: 0;
+    flex: none;
+    justify-content: center;
+    color: var(--text3);
+  }
+  .clear span {
+    width: 32px;
+    height: 32px;
+    border-radius: 50%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .find .clear:hover {
+    color: var(--danger);
+  }
+  .clear:hover span {
+    background: color-mix(in srgb, var(--danger) 10%, transparent);
   }
   .sep {
     height: 1px;

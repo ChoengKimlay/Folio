@@ -293,7 +293,8 @@ export const app = $state({
   paletteText: '',
   settingsOpen: false,
   bulkRename: null as null | string[],
-  menu: null as null | { x: number; y: number; items: MenuItem[] },
+  /** search: the root menu gets a search row (file list menus only) */
+  menu: null as null | { x: number; y: number; items: MenuItem[]; search?: boolean },
   dialog: null as null | DialogState,
   drag: null as null | { paths: string[]; x: number; y: number; target: string | null; copy: boolean },
   /** Flash jump: hint label -> item, and the letters typed so far */

@@ -244,7 +244,7 @@
         'sep',
         { label: t('copyName'), icon: 'text', run: () => copyText(sel.map((x) => x.name).join('\n')) },
       )
-      app.menu = { x: e.clientX, y: e.clientY, items }
+      app.menu = { x: e.clientX, y: e.clientY, items, search: true }
       return
     }
     if (isDrives) {
@@ -256,7 +256,7 @@
         { label: t('copyPath'), icon: 'link', run: () => copyText(entry.path) },
         ...more,
       )
-      app.menu = { x: e.clientX, y: e.clientY, items }
+      app.menu = { x: e.clientX, y: e.clientY, items, search: true }
       return
     }
     items.push({ label: t('open'), icon: 'open', hint: 'Enter', run: () => sel.forEach((x) => openEntry(tab, x)) })
@@ -313,7 +313,7 @@
       { label: t('properties'), icon: 'info', hint: 'Alt+Enter', run: () => showProps(entry) },
       ...more,
     )
-    app.menu = { x: e.clientX, y: e.clientY, items }
+    app.menu = { x: e.clientX, y: e.clientY, items, search: true }
   }
 
   function sortItem(key: SortKey, label: Parameters<typeof t>[0]): MenuItem {
@@ -329,7 +329,7 @@
       app.menu = { x: e.clientX, y: e.clientY, items: [
         { label: t('emptyBin'), icon: 'trashX', danger: true, run: () => purgeItems(tab, true) },
         { label: t('refresh'), icon: 'refresh', hint: 'F5', run: () => refresh(tab) },
-      ] }
+      ], search: true }
       return
     }
     const group = (g: GroupBy): MenuItem => ({ label: t(GROUP_LABEL[g]), checked: groupOf(tab) === g, run: () => setGroup(tab, g) })
@@ -398,7 +398,7 @@
       { label: t('bookmarkAdd'), icon: 'star', hint: k('bookmarkAdd'), run: () => toggleBookmark(tab.path) },
       { label: t('copyPath'), icon: 'link', run: () => copyText(tab.path) },
     ]
-    app.menu = { x: e.clientX, y: e.clientY, items }
+    app.menu = { x: e.clientX, y: e.clientY, items, search: true }
   }
 
   // ---------------------------------------------------------------- columns
