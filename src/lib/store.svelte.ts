@@ -78,6 +78,10 @@ const defaultSettings = {
   preview: false,
   sidebar: true,
   view: 'details' as ViewMode,
+  /** Default sort and zoom for folders without a remembered view */
+  sortKey: 'name' as SortKey,
+  sortDir: 1 as 1 | -1,
+  zoom: 1,
   askTrash: false,
   autoSizes: false,
   fontSize: 13,
@@ -186,8 +190,8 @@ export class Tab {
   selected: Set<string> = $state.raw(new Set())
   focus: string | null = $state(null)
   anchor: string | null = null
-  sortKey: SortKey = $state('name')
-  sortDir: 1 | -1 = $state(1)
+  sortKey: SortKey = $state(settings.sortKey)
+  sortDir: 1 | -1 = $state(settings.sortDir)
   filter = $state('')
   searchActive = $state(false)
   searchQuery = $state('')
@@ -1044,9 +1048,46 @@ function applyFolderView(tab: Tab, path: string) {
     tab.remembered = null
     tab.viewMode = null
     tab.groupOverride = null
-    tab.sortKey = 'name'
-    tab.sortDir = 1
+    tab.sortKey = settings.sortKey
+    tab.sortDir = settings.sortDir
   }
+}
+
+/** Whether the tab's folder has its own remembered view, follows an ancestor's, or has none. */
+export function folderScope(tab: Tab): 'none' | 'this' | 'sub' | 'inherited' {
+  const r = folderViews[tab.path.toLowerCase()]
+  if (r) return r.sub ? 'sub' : 'this'
+  return tab.remembered && folderViews[tab.remembered] ? 'inherited' : 'none'
+}
+
+/** Give the tab's folder its own remembered view (`this` / `sub`), or drop it (`none`). */
+export function setFolderScope(tab: Tab, scope: 'none' | 'this' | 'sub') {
+  if (tab.path === DRIVES) return
+  const k = tab.path.toLowerCase()
+  if (scope === 'none') {
+    delete folderViews[k]
+    applyFolderView(tab, tab.path)
+    return
+  }
+  const z = zoomOf(tab.path) // keep the zoom the folder was showing, e.g. an ancestor's
+  const v = viewOf(tab)
+  const g = groupOf(tab)
+  folderViews[k] = { sortKey: tab.sortKey, sortDir: tab.sortDir, view: v, groupBy: g, sub: scope === 'sub' }
+  Object.assign(tab, { remembered: k, viewMode: v, groupOverride: g })
+  setZoom(tab.path, z)
+}
+
+/** Put the tab back to the default view, sort and zoom (saved into its remembered view, if any). */
+export function restoreView(tab: Tab) {
+  setView(tab, settings.view)
+  setGroup(tab, settings.groupBy)
+  setSort(tab, settings.sortKey, settings.sortDir)
+  setZoom(tab.path, settings.zoom)
+}
+
+/** Make the tab's current view, grouping, sort and zoom the default for folders without their own. */
+export function setDefaultView(tab: Tab) {
+  Object.assign(settings, { view: viewOf(tab), groupBy: groupOf(tab), sortKey: tab.sortKey, sortDir: tab.sortDir, zoom: zoomOf(tab.path) })
 }
 
 /** Write the tab's current sort / view / grouping into its remembered folder view, if it has one. */
@@ -1083,22 +1124,10 @@ export function setSort(tab: Tab, key: SortKey, dir: 1 | -1) {
 /** FilePilot's "Cycle folder view": not saved -> this folder -> this folder and subfolders. */
 export function cycleFolderView(tab: Tab) {
   if (tab.path === DRIVES) return
-  const k = tab.path.toLowerCase()
-  const r = folderViews[k]
-  if (!r) {
-    const v = viewOf(tab)
-    const g = groupOf(tab)
-    folderViews[k] = { sortKey: tab.sortKey, sortDir: tab.sortDir, view: v, groupBy: g, sub: false }
-    Object.assign(tab, { remembered: k, viewMode: v, groupOverride: g })
-    toast(t('folderViewThis'))
-  } else if (!r.sub) {
-    r.sub = true
-    toast(t('folderViewSub'))
-  } else {
-    delete folderViews[k]
-    Object.assign(tab, { remembered: null, viewMode: null, groupOverride: null })
-    toast(t('folderViewNone'))
-  }
+  const s = folderScope(tab) // 'inherited' counts as none
+  const next = s === 'this' ? 'sub' : s === 'sub' ? 'none' : 'this'
+  setFolderScope(tab, next)
+  toast(t(next === 'this' ? 'folderViewThis' : next === 'sub' ? 'folderViewSub' : 'folderViewNone'))
 }
 
 /** Tree view: open or close a folder in place. Closing also closes everything inside it. */
@@ -1194,16 +1223,22 @@ export const ZOOM_MIN = 0.6
 export const ZOOM_MAX = 3
 export const FONT_MIN = 11
 export const FONT_MAX = 20
-const zoomKey = (path: string) => path.toLowerCase()
+// Zoom lives with the folder whose view applies (an ancestor's, for an inherited view)
+const zoomKey = (path: string) => findView(path)?.[0] ?? path.toLowerCase()
+// A saved view with no zoom entry is 100% (views saved before the default zoom existed); other folders use the default
+const zoomBase = (k: string) => (folderViews[k] ? 1 : settings.zoom)
 
 /** Item size in this folder's listing: icons, rows, thumbnails. Remembered per folder. */
-export const zoomOf = (path: string) => zooms[zoomKey(path)] ?? 1
+export function zoomOf(path: string) {
+  const k = zoomKey(path)
+  return zooms[k] ?? zoomBase(k)
+}
 
 export function setZoom(path: string, z: number) {
   const k = zoomKey(path)
   z = Math.round(Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, z)) * 100) / 100
   delete zooms[k] // re-insert last, so the oldest entries are trimmed first
-  if (z !== 1) zooms[k] = z
+  if (z !== zoomBase(k)) zooms[k] = z
   const keys = Object.keys(zooms)
   for (const old of keys.slice(0, Math.max(0, keys.length - 500))) delete zooms[old]
 }

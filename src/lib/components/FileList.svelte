@@ -10,7 +10,7 @@
     targetEntries, targets, toggleBookmark, transfer, otherPane, calcSizes, ui, bookmarks,
     type MenuItem, type SortKey, type Tab, toast, groupFn, compressItems, extractItems, selectAll,
     selectByPattern, invertSelection, setPaneCount, splitPane, closePane, evenPanes, openWindow, restoreItems, purgeItems, pasteShortcuts, type GroupBy, zoomOf, setZoom, viewOf, groupOf, setView,
-    setGroup, setSort, rememberView, toggleTree, cycleFolderView, folderViews, type ViewMode,
+    setGroup, setSort, rememberView, toggleTree, cycleFolderView, folderScope, type ViewMode,
   } from '../store.svelte'
   import { collapseGroups, duplicate, GROUP_LABEL, gridInfo, nativeMenu, shortcutFor, zoomBy } from '../commands'
   import { isWin, samePath, TRASH } from '../paths'
@@ -334,7 +334,7 @@
     }
     const group = (g: GroupBy): MenuItem => ({ label: t(GROUP_LABEL[g]), checked: groupOf(tab) === g, run: () => setGroup(tab, g) })
     const view = (v: ViewMode, label: Parameters<typeof t>[0], id: string): MenuItem => ({ label: t(label), checked: mode === v, hint: k(id), run: () => setView(tab, v) })
-    const fv = folderViews[tab.path.toLowerCase()]
+    const scope = folderScope(tab)
     const items: MenuItem[] = [
       { label: t('paste'), icon: 'paste', hint: k('paste'), run: () => paste(tab) },
       ...(isWin && clipboard.paths.length ? [{ label: t('pasteShortcut'), icon: 'link', run: () => pasteShortcuts(tab) } as MenuItem] : []),
@@ -349,7 +349,7 @@
         view('list', 'viewList', 'viewList'),
         view('grid', 'viewGrid', 'viewGrid'),
         'sep',
-        { label: t('folderView'), checked: !!fv, hint: fv ? t(fv.sub ? 'folderViewSubShort' : 'folderViewThisShort') : undefined, run: () => cycleFolderView(tab) },
+        { label: t('folderView'), checked: scope === 'this' || scope === 'sub', hint: scope === 'this' ? t('folderViewThisShort') : scope === 'sub' ? t('folderViewSubShort') : undefined, run: () => cycleFolderView(tab) },
         'sep',
         { label: t('zoomIn'), hint: k('zoomIn'), run: () => zoomBy(0.25) },
         { label: t('zoomOut'), hint: k('zoomOut'), run: () => zoomBy(-0.25) },
@@ -365,8 +365,8 @@
       { label: t('sortBy'), icon: 'sort', items: [
         sortItem('name', 'name'), sortItem('modified', 'modified'), sortItem('created', 'created'), sortItem('type', 'type'), sortItem('size', 'size'),
         'sep',
-        { label: t('ascending'), checked: tab.sortDir === 1, run: () => (tab.sortDir = 1) },
-        { label: t('descending'), checked: tab.sortDir === -1, run: () => (tab.sortDir = -1) },
+        { label: t('ascending'), checked: tab.sortDir === 1, run: () => setSort(tab, tab.sortKey, 1) },
+        { label: t('descending'), checked: tab.sortDir === -1, run: () => setSort(tab, tab.sortKey, -1) },
       ] },
       { label: t('groupBy'), icon: 'group', items: [
         group('none'), group('type'), group('name'), group('size'), group('date'), group('created'),

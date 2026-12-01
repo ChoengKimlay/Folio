@@ -12,7 +12,7 @@ import {
   selectRange, selectTab, setPaneCount, setZoom, settings, stepFont, zoomOf, showProps, startFlash, startRename, stopSearch,
   targetEntries, targets, toast, toggleBookmark, transfer, ui, updateTitle, groupFn, navigate, sys, typeKey,
   applyLayout, confirmBox, currentLayout, layouts, prompt, cycleFolderView, groupOf, setGroup, setView, toggleTree,
-  treeAll, viewOf, pasteShortcuts, purgeItems, restoreItems, splitPane, closePane, evenPanes, selectPaneDir, openWindow,
+  treeAll, viewOf, pasteShortcuts, restoreView, setDefaultView, purgeItems, restoreItems, splitPane, closePane, evenPanes, selectPaneDir, openWindow,
   type GroupBy, type MenuItem, type Tab,
 } from './store.svelte'
 
@@ -136,6 +136,8 @@ export const commands: Command[] = [
   })),
   { id: 'viewMenu', label: 'viewMenu', keys: [], run: () => (app.viewPopup = !app.viewPopup) },
   { id: 'folderView', label: 'folderView', keys: [], run: () => cycleFolderView(tab()) },
+  { id: 'restoreView', label: 'restoreView', keys: [], run: () => restoreView(tab()) },
+  { id: 'setDefaultView', label: 'setDefaultView', keys: [], run: () => setDefaultView(tab()) },
   { id: 'treeExpandAll', label: 'treeExpandAll', keys: [], run: () => treeAll(tab(), true) },
   { id: 'treeCollapseAll', label: 'treeCollapseAll', keys: [], run: () => treeAll(tab(), false) },
   { id: 'newFolder', label: 'newFolder', keys: ['Ctrl+Shift+N'], run: () => newFolder(tab()) },
