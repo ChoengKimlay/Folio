@@ -62,6 +62,8 @@ const defaultSettings = {
   /** Closed sidebar groups: 'recents' | 'bookmarks' | 'storage' | 'places' | 'folders' */
   sideClosed: [] as string[],
   nativeIcons: true,
+  /** Windows' own right-click items appended to Folio's file list menus */
+  shellItems: true,
   vimKeys: false,
   rowSpacing: 0, // extra row height steps; rows never get shorter than the Khmer-safe default
   altRows: false,
@@ -1432,7 +1434,7 @@ let pendingSizes: DirSize[] = []
 // Settings that follow the main window live in extra windows (layout and pane settings stay per window)
 const SYNCED = [
   'lang', 'theme', 'accent', 'fontSize', 'showHidden', 'keys', 'nativeIcons', 'showExt', 'altRows', 'rowSpacing',
-  'dirOrder', 'vimKeys', 'pinned', 'checkboxes', 'dimInactive', 'showFiles', 'showFolders', 'autoSizes', 'askTrash',
+  'dirOrder', 'vimKeys', 'pinned', 'checkboxes', 'dimInactive', 'showFiles', 'showFolders', 'autoSizes', 'askTrash', 'shellItems',
 ] as const
 
 function syncFromOtherWindows(e: StorageEvent) {

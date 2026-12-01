@@ -236,10 +236,17 @@
   const err = (x: unknown) => toast(String(x), 'error')
   const k = (id: string) => shortcutFor(id)
 
+  /** The worker's English errors, in the UI language */
+  const SHELL_ERR: Record<string, 'shellExpired' | 'shellUnavailable'> = {
+    'This menu has expired': 'shellExpired',
+    "This item isn't available here": 'shellUnavailable',
+  }
+  const shellErr = (e: unknown) => (SHELL_ERR[String(e)] ? toast(t(SHELL_ERR[String(e)]), 'error') : err(e))
+
   /** Append the Windows shell's own items to the menu just opened, once they load (about half a second). */
   function addShellItems(paths: string[], background: boolean) {
     const m = app.menu
-    if (!isWin || !m || !paths.length) return
+    if (!isWin || !settings.shellItems || !m || !paths.length) return
     const at = m.items.length
     m.items.push('sep', { label: t('shellLoading'), disabled: true })
     let token = 0
@@ -253,7 +260,7 @@
       : s.items.length ? { label: s.label, img: s.icon ?? undefined, items: s.items.map(toItem) }
       : { label: s.label, img: s.icon ?? undefined, run: () => {
           invoking = true
-          api.shellMenuInvoke(token, s.id).catch(err).finally(() => api.shellMenuClose(token))
+          api.shellMenuInvoke(token, s.id).catch(shellErr).finally(() => api.shellMenuClose(token))
         } }
     api.shellMenuItems(paths, background).then(
       (r) => {

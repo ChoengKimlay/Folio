@@ -42,18 +42,19 @@
   }
 
   // Items appended after opening: re-rank an active search keeping the highlighted item, and stay on screen
-  let seen = root.length
+  // Tracks every slot, not just the length: the loading row is replaced in place
+  let primed = false
   $effect(() => {
-    if (root.length === seen) return
-    seen = root.length
+    root.slice()
+    if (!primed) return void (primed = true)
     untrack(async () => {
       const L = levels[0]
       if (q) {
         const cur = L.items[L.active]
         const label = cur && cur !== 'sep' ? cur.label : null
         L.items = ranked(q)
-        L.active = L.items.findIndex((it) => it !== 'sep' && it.label === label)
-        if (L.active < 0 && L.items.length) L.active = 0
+        // nothing highlighted (no match yet) stays so: Enter must not run an item the user never saw
+        L.active = label === null ? -1 : L.items.findIndex((it) => it !== 'sep' && it.label === label)
       }
       await tick()
       if (!els[0] || up) return

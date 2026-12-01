@@ -47,6 +47,7 @@ export const options: Opt[] = [
   toggle('showExt', 'showExt', 'desc_showExt'),
   toggle('showHidden', 'showHidden', 'desc_showHidden'),
   toggle('nativeIcons', 'nativeIcons', 'desc_nativeIcons'),
+  toggle('shellItems', 'shellItems', 'desc_shellItems'),
   toggle('checkboxes', 'showCheckboxes', 'desc_checkboxes'),
   {
     id: 'view', label: 'view', desc: 'desc_view', kind: 'choice',
