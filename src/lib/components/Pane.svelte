@@ -5,10 +5,10 @@
   import {
     addTab, app, closeTab, closeTabs, duplicateTab, goBack, goForward, goToInput, goUp, moveTab, navigate, panes, refresh,
     reopenTab, type MenuItem, splitPane, closePane, bookmarks, folderScope, inheritedFrom, restoreView, setDefaultView,
-    setFolderScope, toggleBookmark, selectTab, settings, startSearch, stopSearch, ui, updateTitle, type Pane,
+    setFolderScope, toggleBookmark, selectTab, settings, startSearch, stopSearch, ui, updateTitle, viewOf, type Pane,
   } from '../store.svelte'
   import FileList from './FileList.svelte'
-  import { foldersPopup, shortcutFor } from '../commands'
+  import { foldersPopup, runCommand, shortcutFor } from '../commands'
   import Glyph from './Glyph.svelte'
 
   let { paneIdx }: { paneIdx: number } = $props()
@@ -189,6 +189,11 @@
 
   const cr = $derived(crumbs(tab.path))
 
+  // ---------------------------------------------------------------- footer counts
+  const c = $derived(tab.counts)
+  // tree view lists expanded children too, so "shown/all" would not add up there
+  const count = (shown: number, all: number) => (shown === all || viewOf(tab) === 'tree' ? `${shown}` : `${shown}/${all}`)
+
   // Keep the deepest folder visible when the path is longer than the bar
   function scrollEnd(node: HTMLElement, _path: string) {
     const go = () => (node.scrollLeft = node.scrollWidth)
@@ -249,20 +254,6 @@
         <button class="sep" onclick={(e) => { const r = e.currentTarget.getBoundingClientRect(); foldersPopup(tab, tab.path, r.left, r.bottom) }} title={t('foldersPopup') + ' (Alt+↓)'}><Glyph name="chevron" size={12} /></button>
       </div>
     {/if}
-
-    <div class="filter" class:searching={searchMode || tab.searchActive}>
-      <button class="icon-btn mode" class:on={searchMode || tab.searchActive} onclick={() => { searchMode = !searchMode; focusFilter() }} title={t('searchSub') + ' (Ctrl+Shift+F)'}>
-        <Glyph name="search" size={14} />
-      </button>
-      {#if searchMode || tab.searchActive}
-        <input bind:this={filterEl} bind:value={searchText} onkeydown={filterKey} placeholder={t('searchPlaceholder')} spellcheck="false" />
-      {:else}
-        <input bind:this={filterEl} bind:value={tab.filter} onkeydown={filterKey} placeholder={t('filterPlaceholder')} spellcheck="false" />
-      {/if}
-      {#if tab.filter || tab.searchActive || searchText}
-        <button class="icon-btn" onclick={clearSearch}><Glyph name="close" size={12} /></button>
-      {/if}
-    </div>
   </div>
 
   {#if tab.searchActive}
@@ -277,6 +268,29 @@
   {/if}
 
   <FileList {tab} {paneIdx} />
+
+  <div class="foot">
+    <div class="filter" class:searching={searchMode || tab.searchActive}>
+      <button class="icon-btn mode" class:on={searchMode || tab.searchActive} onclick={() => { searchMode = !searchMode; focusFilter() }} title={t('searchSub') + ' (Ctrl+Shift+F)'}>
+        <Glyph name="search" size={14} />
+      </button>
+      {#if searchMode || tab.searchActive}
+        <input bind:this={filterEl} bind:value={searchText} onkeydown={filterKey} placeholder={t('searchPlaceholder')} spellcheck="false" />
+      {:else}
+        <input bind:this={filterEl} bind:value={tab.filter} onkeydown={filterKey} placeholder={t('filterPlaceholder', { n: c.dirsAll + c.filesAll })} spellcheck="false" />
+      {/if}
+      {#if tab.filter || tab.searchActive || searchText}
+        <button class="clear" onclick={clearSearch} aria-label={t('close')}><span><Glyph name="close" size={24} /></span></button>
+      {/if}
+      <button class="tune" class:on={tab.hiddenTypes.size > 0} onclick={() => runCommand('typesPopup')} title={withKey(t('typesPopup'), 'typesPopup')} aria-label={t('typesPopup')}>
+        <span><Glyph name="tune" size={24} /></span>
+      </button>
+    </div>
+    <div class="counts">
+      <span title={t('folders')}><Glyph name="folder" size={14} />{count(c.dirs, c.dirsAll)}</span>
+      <span title={t('files')}><Glyph name="file" size={14} />{count(c.files, c.filesAll)}</span>
+    </div>
+  </div>
 </section>
 
 <style>
@@ -397,16 +411,24 @@
     background: var(--hover);
     color: var(--text);
   }
+  .foot {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 4px 8px;
+    border-top: 1px solid var(--border);
+    flex: none;
+  }
   .filter {
     display: flex;
     align-items: center;
-    width: clamp(130px, 30%, 320px);
-    flex: none;
+    flex: 0 1 280px;
+    min-width: 0;
     background: var(--bg2);
     border: 1px solid var(--border);
     border-radius: var(--radius);
-    height: calc(var(--fs) * 2.4);
-    padding-right: 2px;
+    height: max(36px, calc(var(--fs) * 2.8));
+    padding-left: 4px;
   }
   .filter:focus-within {
     border-color: var(--accent);
@@ -424,6 +446,61 @@
   .filter .icon-btn {
     width: 24px;
     height: 24px;
+    flex: none;
+  }
+  /* list-toolbar style: 40px wide, full height, 24px icon in a 32px circle */
+  .clear,
+  .tune {
+    width: 40px;
+    height: 100%;
+    flex: none;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--text3);
+  }
+  .clear span,
+  .tune span {
+    width: 32px;
+    height: 32px;
+    border-radius: 50%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  /* pulled toward the tune toggle so the two hover circles sit 4px apart */
+  .clear {
+    margin-right: -4px;
+  }
+  .clear:hover {
+    color: var(--danger);
+  }
+  .clear:hover span {
+    background: color-mix(in srgb, var(--danger) 10%, transparent);
+  }
+  .tune:hover span {
+    background: var(--hover);
+  }
+  .tune.on {
+    color: var(--accent);
+  }
+  .tune.on span {
+    background: color-mix(in srgb, var(--accent) 15%, transparent);
+  }
+  .counts {
+    margin-left: auto;
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    flex: none;
+    color: var(--text2);
+    font-size: 0.9em;
+    white-space: nowrap;
+  }
+  .counts span {
+    display: flex;
+    align-items: center;
+    gap: 5px;
   }
   .searchinfo {
     padding: 4px 14px;

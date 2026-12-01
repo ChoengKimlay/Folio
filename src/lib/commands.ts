@@ -235,8 +235,9 @@ function typesPopup() {
       run: () => flip(k),
     })),
   ]
+  // The filter box sits in the pane footer, so the menu opens above it
   const r = document.querySelector('.pane.active .filter')?.getBoundingClientRect()
-  app.menu = { x: r?.left ?? 200, y: r?.bottom ?? 100, items }
+  app.menu = r ? { x: r.left, y: r.top - 4, items, up: true } : { x: 200, y: 100, items }
 }
 
 /** Dropdown of the subfolders of `path` (FilePilot's folder dropdown on the path bar). */
@@ -417,7 +418,9 @@ export function handleKey(e: KeyboardEvent) {
 
   if (isPrintable(e)) {
     e.preventDefault()
-    ui.focusFilter[app.activePane](e.key)
+    // The pane the key was typed in, not just the last one clicked
+    const p = el?.closest?.<HTMLElement>('.pane')?.dataset.pane
+    ui.focusFilter[p ? Number(p) : app.activePane](e.key)
   } else if (e.key === 'Escape') {
     const t = tab()
     if (t.searchActive) stopSearch(t)

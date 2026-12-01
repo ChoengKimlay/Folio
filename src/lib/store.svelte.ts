@@ -275,6 +275,18 @@ export class Tab {
     const group = this.collapsed.size && this.path !== DRIVES ? groupFn(groupOf(this)) : null
     return group ? this.sorted.filter((e) => !this.collapsed.has(group(e).label)) : this.sorted
   })
+
+  /** Footer counts: shown (`sorted`, so collapsing a group doesn't change them) and before any filtering */
+  counts = $derived.by(() => {
+    const n = (list: Entry[]) => {
+      let d = 0
+      for (const e of list) if (e.isDir) d++
+      return [d, list.length - d]
+    }
+    const [dirs, files] = n(this.sorted)
+    const [dirsAll, filesAll] = n(this.searchActive ? this.searchResults : this.entries)
+    return { dirs, files, dirsAll, filesAll }
+  })
 }
 
 export class Pane {
@@ -294,7 +306,8 @@ export const app = $state({
   settingsOpen: false,
   bulkRename: null as null | string[],
   /** search: the root menu gets a search row (file list menus only) */
-  menu: null as null | { x: number; y: number; items: MenuItem[]; search?: boolean },
+  /** `up`: y is the anchor's top edge and the menu opens above it */
+  menu: null as null | { x: number; y: number; items: MenuItem[]; search?: boolean; up?: boolean },
   dialog: null as null | DialogState,
   drag: null as null | { paths: string[]; x: number; y: number; target: string | null; copy: boolean },
   /** Flash jump: hint label -> item, and the letters typed so far */

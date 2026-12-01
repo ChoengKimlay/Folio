@@ -25,7 +25,7 @@
   const tab = $derived(ready ? activeTab() : null)
 
   const status = $derived.by(() => {
-    if (!tab) return { items: 0, sel: 0, size: 0 }
+    if (!tab) return { sel: 0, size: 0 }
     let size = 0
     let sel = 0
     if (tab.selected.size) {
@@ -34,7 +34,7 @@
         size += e.isDir ? (tab.dirSizes.get(e.path) ?? 0) : e.size
       }
     }
-    return { items: tab.view.length, sel, size }
+    return { sel, size }
   })
 
   // ---------------------------------------------------------------- drag & drop (internal)
@@ -142,12 +142,11 @@
   </div>
 
   <footer class="status">
-    <span>{t('items', { n: status.items })}</span>
     {#if status.sel}
-      <span>· {t('selected', { n: status.sel })}{status.size ? ` · ${formatSize(status.size)}` : ''}</span>
+      <span>{t('selected', { n: status.sel })}{status.size ? ` · ${formatSize(status.size)}` : ''}</span>
     {/if}
     {#if tab?.space}
-      <span class="dim">· {t('free', { x: formatSize(tab.space.free), y: formatSize(tab.space.total) })}</span>
+      <span class="dim">{status.sel ? '· ' : ''}{t('free', { x: formatSize(tab.space.free), y: formatSize(tab.space.total) })}</span>
     {/if}
     {#if tab}
       <button class="zoom" onclick={() => setZoom(tab.path, 1)} title={t('zoomReset')}>{t('zoom')} {Math.round(zoomOf(tab.path) * 100)}%</button>

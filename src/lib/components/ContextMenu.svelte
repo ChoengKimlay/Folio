@@ -8,7 +8,7 @@
   type Item = Exclude<MenuItem, 'sep'>
   type Level = { id: number; items: MenuItem[]; x: number; y: number; active: number }
 
-  const { x: ox, y: oy, items: root, search } = app.menu!
+  const { x: ox, y: oy, items: root, search, up } = app.menu!
   let nextId = 0
   let levels: Level[] = $state([{ id: nextId++, items: root, x: ox, y: oy, active: -1 }])
   const els: HTMLDivElement[] = []
@@ -60,6 +60,7 @@
     const r = node.getBoundingClientRect()
     const L = levels[li]
     let { x, y } = L
+    if (up && !li) y = Math.max(4, y - r.height)
     if (x + r.width > innerWidth - 4) x = li ? Math.max(4, levels[li - 1].x - r.width + 4) : Math.max(4, x - r.width)
     if (y + r.height > innerHeight - 4) y = Math.max(4, innerHeight - r.height - 4)
     L.x = x

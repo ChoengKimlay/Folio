@@ -45,6 +45,7 @@
     group: 'M4 5h16M4 10h10M4 15h16M4 20h10',
     bolt: 'M13 3L5 14h6l-1 7 8-11h-6z',
     layout: 'M4 4h16v16H4zM12 4v16M4 12h16',
+    tune: 'M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1M15 4v4M9 10v4M17 16v4',
     folder: 'M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z',
     file: 'M6 3h8l4 4v14H6zM14 3v4h4',
     chart: 'M4 20V10M10 20V4M16 20v-7M21 20H3',
