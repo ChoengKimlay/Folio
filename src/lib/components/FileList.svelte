@@ -10,7 +10,7 @@
     targetEntries, targets, toggleBookmark, transfer, otherPane, calcSizes, ui, bookmarks,
     type MenuItem, type SortKey, type Tab, toast, groupFn, compressItems, extractItems, selectAll,
     selectByPattern, invertSelection, setPaneCount, splitPane, closePane, evenPanes, openWindow, restoreItems, purgeItems, pasteShortcuts, type GroupBy, zoomOf, setZoom, viewOf, groupOf, setView,
-    setGroup, setSort, rememberView, toggleTree, cycleFolderView, folderScope, type ViewMode,
+    setGroup, setSort, rememberView, toggleTree, cycleFolderView, folderScope, updateTitle, type ViewMode,
   } from '../store.svelte'
   import { collapseGroups, duplicate, GROUP_LABEL, gridInfo, nativeMenu, shortcutFor, typesPopup, withKey, zoomBy } from '../commands'
   import { isWin, samePath, TRASH } from '../paths'
@@ -603,7 +603,8 @@
             checked={picked > 0 && picked === tab.view.length}
             {@attach (n) => { n.indeterminate = picked > 0 && picked < tab.view.length }}
             disabled={!tab.view.length}
-            onclick={() => (picked === tab.view.length ? (tab.selected = new Set()) : selectAll(tab))}
+            onmousedown={(e) => e.preventDefault()}
+            onclick={() => { if (picked === tab.view.length) tab.selected = new Set(); else selectAll(tab); box?.focus() }}
             aria-label={t('selectAll')}
             title={t('selectAll')}
           />
@@ -685,7 +686,7 @@
         {:else}
           {#if pick}
             <div class="cell box">
-              <input type="checkbox" class="pick" checked={sel} onpointerdown={(e) => e.stopPropagation()} onclick={(e) => { e.stopPropagation(); toggleOne(entry) }} aria-label={entry.name} />
+              <input type="checkbox" class="pick" checked={sel} onpointerdown={(e) => e.stopPropagation()} onmousedown={(e) => e.preventDefault()} onclick={(e) => { e.stopPropagation(); toggleOne(entry); if (!isActive) { app.activePane = paneIdx; updateTitle() } box?.focus() }} aria-label={entry.name} />
             </div>
           {/if}
           <div class="cell name">

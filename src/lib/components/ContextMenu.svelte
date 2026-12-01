@@ -95,6 +95,8 @@
   }
 
   const selectable = (it: MenuItem) => it !== 'sep' && !it.disabled
+  // Arrow keys scroll rows under a resting pointer: hover waits for a real move before taking the highlight
+  let keyNav = false
 
   function onKey(e: KeyboardEvent) {
     const li = levels.length - 1
@@ -117,6 +119,7 @@
         break
       case 'ArrowDown':
       case 'ArrowUp':
+        keyNav = true
         L.active = step(e.key === 'ArrowDown' ? 1 : -1)
         els[li]?.querySelector(`[data-i="${L.active}"]`)?.scrollIntoView({ block: 'nearest' })
         break
@@ -173,7 +176,8 @@
           class:danger={it.danger}
           disabled={it.disabled}
           onmousedown={(e) => search && e.preventDefault()}
-          onpointerenter={(e) => !it.disabled && activate(li, i, e.currentTarget)}
+          onpointerenter={(e) => !keyNav && !it.disabled && activate(li, i, e.currentTarget)}
+          onpointermove={(e) => { if (keyNav && (e.movementX || e.movementY)) { keyNav = false; if (!it.disabled) activate(li, i, e.currentTarget) } }}
           onclick={(e) => (it.items ? activate(li, i, e.currentTarget) : choose(it))}
         >
           <span class="ic">

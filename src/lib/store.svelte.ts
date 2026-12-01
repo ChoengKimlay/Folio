@@ -321,6 +321,8 @@ export const app = $state({
   /** Flash jump: hint label -> item, and the letters typed so far */
   flash: null as null | { hints: Map<string, { pane: number; path: string }>; typed: string },
   viewPopup: false,
+  /** window is fullscreen (kept by WindowControls): no maximise button, no drag regions */
+  fullscreen: false,
 })
 
 export type MenuItem =

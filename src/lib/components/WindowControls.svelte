@@ -3,13 +3,17 @@
   import { onMount } from 'svelte'
   import { getCurrentWindow } from '@tauri-apps/api/window'
   import { t } from '../i18n.svelte'
+  import { app } from '../store.svelte'
   import Glyph from './Glyph.svelte'
 
   const w = getCurrentWindow()
   let max = $state(false)
 
   onMount(() => {
-    const sync = () => w.isMaximized().then((m) => (max = m)).catch(() => {})
+    const sync = () => {
+      w.isMaximized().then((m) => (max = m)).catch(() => {})
+      w.isFullscreen().then((f) => (app.fullscreen = f)).catch(() => {})
+    }
     sync()
     const un = w.onResized(sync)
     return () => { un.then((f) => f()) }
@@ -18,9 +22,11 @@
 
 <div class="wc">
   <button onclick={() => w.minimize()} title={t('minimize')} aria-label={t('minimize')}><Glyph name="minimize" size={14} /></button>
-  <button onclick={() => w.toggleMaximize()} title={t(max ? 'restoreDown' : 'maximize')} aria-label={t(max ? 'restoreDown' : 'maximize')}>
-    <Glyph name={max ? 'restore' : 'maximize'} size={14} />
-  </button>
+  {#if !app.fullscreen}
+    <button onclick={() => w.toggleMaximize()} title={t(max ? 'restoreDown' : 'maximize')} aria-label={t(max ? 'restoreDown' : 'maximize')}>
+      <Glyph name={max ? 'restore' : 'maximize'} size={14} />
+    </button>
+  {/if}
   <button class="close" onclick={() => w.close()} title={t('close')} aria-label={t('close')}><Glyph name="close" size={14} /></button>
 </div>
 

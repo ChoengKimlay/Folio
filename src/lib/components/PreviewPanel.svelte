@@ -3,7 +3,7 @@
   import { AUDIO_PREVIEW, formatDate, formatSize, IMAGE_PREVIEW, kindOf, norm, TEXT_PREVIEW, VIDEO_PREVIEW } from '../format'
   import { t } from '../i18n.svelte'
   import { DRIVES } from '../paths'
-  import { activeTab, settings } from '../store.svelte'
+  import { activeTab, app, settings } from '../store.svelte'
   import Icon from './Icon.svelte'
   import Glyph from './Glyph.svelte'
 
@@ -82,7 +82,7 @@
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div class="handle" onpointerdown={resize}></div>
   <!-- title bar strip under the window controls: this panel owns the window's top-right corner -->
-  <div class="ptop" data-tauri-drag-region></div>
+  <div class="ptop" data-tauri-drag-region={app.fullscreen ? undefined : ''}></div>
   {#if !entry}
     <div class="none">{t('noSelection')}</div>
   {:else}

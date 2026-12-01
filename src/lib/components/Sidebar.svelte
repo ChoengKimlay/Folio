@@ -131,7 +131,7 @@
 
 <aside class="side" style="width:{settings.sidebarWidth}px">
   <!-- title bar part over the sidebar: its empty space drags the window -->
-  <div class="head" data-tauri-drag-region>
+  <div class="head" data-tauri-drag-region={app.fullscreen ? undefined : ''}>
     <button class="icon-btn" onclick={mainMenu} title={t('mainMenu')} aria-label={t('mainMenu')}><Glyph name="menu" /></button>
     <button class="icon-btn" onclick={() => runCommand('toggleSidebar')} title={withKey(t('toggleSidebar'), 'toggleSidebar')}><Glyph name="sidebar" /></button>
   </div>

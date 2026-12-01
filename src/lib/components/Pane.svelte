@@ -239,7 +239,6 @@
   // tree view lists expanded children too, so "shown/all" would not add up there
   const count = (shown: number, all: number) => (shown === all || viewOf(tab) === 'tree' ? `${shown}` : `${shown}/${all}`)
 
-  // Keep the deepest folder visible when the path is longer than the bar
   // Keep the active tab inside the (possibly narrow) tab strip
   function showActive(node: HTMLElement, i: number) {
     const go = () => {
@@ -255,6 +254,7 @@
     return { update: (n: number) => { i = n; requestAnimationFrame(go) }, destroy: () => ro.disconnect() }
   }
 
+  // Keep the deepest folder visible when the path is longer than the bar
   function scrollEnd(node: HTMLElement, _path: string) {
     const go = () => (node.scrollLeft = node.scrollWidth)
     go()
@@ -267,12 +267,13 @@
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <section class="pane" data-pane={paneIdx} class:active onpointerdown={() => { if (!active) { app.activePane = paneIdx; updateTitle() } }}>
   <!-- empty space here (and in .strip between tabs) drags the window; double-click maximises (Tauri's drag region) -->
-  <div class="tabs" class:corner data-tauri-drag-region={top ? '' : undefined}>
+  <div class="tabs" class:corner data-tauri-drag-region={top && !app.fullscreen ? '' : undefined}>
     {#if lead}
-      <button class="icon-btn" onclick={mainMenu} title={t('mainMenu')} aria-label={t('mainMenu')}><Glyph name="menu" /></button>
+      <!-- no pane activation: the menu's pane commands act on the pane the user was in -->
+      <button class="icon-btn" onpointerdown={(e) => e.stopPropagation()} onclick={mainMenu} title={t('mainMenu')} aria-label={t('mainMenu')}><Glyph name="menu" /></button>
       <button class="icon-btn" onclick={() => runCommand('toggleSidebar')} title={withKey(t('toggleSidebar'), 'toggleSidebar')}><Glyph name="sidebar" /></button>
     {/if}
-    <div class="strip" data-tauri-drag-region={top ? '' : undefined} use:showActive={pane.active}>
+    <div class="strip" data-tauri-drag-region={top && !app.fullscreen ? '' : undefined} use:showActive={pane.active}>
       {#each pane.tabs as tb, i (tb.id)}
         <div
           class="tab"
@@ -294,7 +295,7 @@
     </div>
     <button class="icon-btn" onclick={() => addTab(paneIdx, tab.path)} title={withKey(t('newTab'), 'newTab')}><Glyph name="plus" /></button>
     <button class="icon-btn" onclick={tabList} title={t('tabList')} aria-label={t('tabList')}><Glyph name="down" /></button>
-    <div class="drag" data-tauri-drag-region={top ? '' : undefined}></div>
+    <div class="drag" data-tauri-drag-region={top && !app.fullscreen ? '' : undefined}></div>
   </div>
 
   <div class="bar">
