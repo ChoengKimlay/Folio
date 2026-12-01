@@ -1,0 +1,33 @@
+[package]
+name = "folio"
+version = "0.1.0"
+description = "Folio - a fast, keyboard-first file manager with proper Khmer support"
+authors = ["Choeng Kimlay"]
+edition = "2021"
+rust-version = "1.77"
+
+[lib]
+name = "folio_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["protocol-asset"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+walkdir = "2"
+trash = "5"
+notify = "8"
+unicode-normalization = "0.1"
+dirs = "6"
+open = "5"
+fs4 = "0.13"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"

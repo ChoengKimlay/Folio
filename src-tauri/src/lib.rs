@@ -1,0 +1,58 @@
+mod fsops;
+mod jobs;
+mod search;
+mod util;
+mod watch;
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicU64};
+use std::sync::{Arc, Mutex};
+
+pub struct AppState {
+    pub search_gen: Arc<AtomicU64>,
+    pub size_gen: Arc<AtomicU64>,
+    pub next_job: AtomicU64,
+    pub jobs: Arc<Mutex<HashMap<u64, Arc<AtomicBool>>>>,
+    pub watchers: Mutex<HashMap<String, notify::RecommendedWatcher>>,
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .manage(AppState {
+            search_gen: Arc::new(AtomicU64::new(0)),
+            size_gen: Arc::new(AtomicU64::new(0)),
+            next_job: AtomicU64::new(0),
+            jobs: Arc::new(Mutex::new(HashMap::new())),
+            watchers: Mutex::new(HashMap::new()),
+        })
+        .invoke_handler(tauri::generate_handler![
+            fsops::list_dir,
+            fsops::stat,
+            fsops::resolve_path,
+            fsops::get_drives,
+            fsops::get_places,
+            fsops::disk_space,
+            fsops::read_preview,
+            fsops::create_folder,
+            fsops::create_file,
+            fsops::rename_path,
+            fsops::bulk_rename,
+            fsops::open_path,
+            fsops::open_with,
+            fsops::reveal_in_system,
+            fsops::open_terminal,
+            search::search_start,
+            search::search_cancel,
+            search::folder_size,
+            search::dir_sizes_start,
+            search::dir_sizes_cancel,
+            jobs::check_conflicts,
+            jobs::start_job,
+            jobs::cancel_job,
+            watch::watch_dir,
+            watch::unwatch_dir,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running Folio");
+}

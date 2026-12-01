@@ -1,0 +1,221 @@
+:root {
+  /* Khmer glyphs come from the bundled Noto Sans Khmer (its @font-face only covers the Khmer
+     Unicode range), Latin falls through to Segoe UI. Every Khmer cluster is shaped by the
+     browser engine (HarfBuzz), so coeng subscripts and vowel signs render correctly. */
+  --font: 'Noto Sans Khmer', 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif;
+  --mono: 'Cascadia Code', Consolas, 'Noto Sans Khmer', monospace;
+  --fs: 13px;
+  /* Khmer stacks above and below the baseline, so rows need more height than Latin-only UIs */
+  --row: calc(var(--fs) * 2.45);
+  --radius: 6px;
+  color-scheme: dark;
+}
+
+:root[data-theme='dark'] {
+  --bg: #17181b;
+  --bg2: #1e1f23;
+  --bg3: #26282d;
+  --panel: #1b1c20;
+  --hover: #2a2c32;
+  --sel: #2d4a7a;
+  --sel-inactive: #33363d;
+  --focus: #5b8def;
+  --text: #e6e7ea;
+  --text2: #a2a6ad;
+  --text3: #6f737b;
+  --border: #2c2e34;
+  --accent: #5b8def;
+  --danger: #e5484d;
+  --ok: #3dbb77;
+  --shadow: 0 10px 40px rgba(0, 0, 0, 0.5);
+  color-scheme: dark;
+}
+
+:root[data-theme='light'] {
+  --bg: #ffffff;
+  --bg2: #f5f6f8;
+  --bg3: #eceef2;
+  --panel: #fafbfc;
+  --hover: #eef1f6;
+  --sel: #cfe0ff;
+  --sel-inactive: #e3e6eb;
+  --focus: #2f6fe4;
+  --text: #1c1d21;
+  --text2: #5c6068;
+  --text3: #9095a0;
+  --border: #e2e4e9;
+  --accent: #2f6fe4;
+  --danger: #d93036;
+  --ok: #1f9d5c;
+  --shadow: 0 10px 40px rgba(20, 30, 50, 0.18);
+  color-scheme: light;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  margin: 0;
+  height: 100%;
+  overflow: hidden;
+}
+
+body {
+  font-family: var(--font);
+  font-size: var(--fs);
+  line-height: 1.6;
+  background: var(--bg);
+  color: var(--text);
+  user-select: none;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  background: none;
+  border: none;
+  cursor: default;
+  padding: 0;
+}
+
+input,
+textarea,
+select {
+  background: var(--bg2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 4px 8px;
+  outline: none;
+  user-select: text;
+  line-height: 1.7;
+}
+
+input:focus,
+textarea:focus,
+select:focus {
+  border-color: var(--accent);
+}
+
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--bg3);
+  border-radius: 10px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--text3);
+  background-clip: padding-box;
+  border: 2px solid transparent;
+}
+::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+.btn {
+  padding: 4px 12px;
+  border-radius: var(--radius);
+  background: var(--bg3);
+  border: 1px solid var(--border);
+  white-space: nowrap;
+}
+.btn:hover {
+  background: var(--hover);
+}
+.btn.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+.btn.danger {
+  background: var(--danger);
+  border-color: var(--danger);
+  color: #fff;
+}
+
+.icon-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: var(--radius);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text2);
+  flex: none;
+}
+.icon-btn:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--text);
+}
+.icon-btn:disabled {
+  opacity: 0.35;
+}
+.icon-btn.on {
+  color: var(--accent);
+}
+
+.ellipsis {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+kbd {
+  font-family: var(--font);
+  font-size: 0.85em;
+  color: var(--text3);
+}
+
+.backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.35);
+  z-index: 50;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding-top: 12vh;
+}
+
+.modal {
+  background: var(--bg2);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: var(--shadow);
+  min-width: 380px;
+  max-width: min(760px, 92vw);
+  max-height: 76vh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.modal h3 {
+  margin: 0;
+  padding: 14px 16px 6px;
+  font-size: 1.05em;
+  font-weight: 600;
+}
+.modal .body {
+  padding: 8px 16px;
+  overflow: auto;
+}
+.modal .actions {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+  padding: 12px 16px 14px;
+}

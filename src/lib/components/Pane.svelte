@@ -1,0 +1,375 @@
+<script lang="ts">
+  import { onMount, tick } from 'svelte'
+  import { t } from '../i18n.svelte'
+  import { DRIVES, crumbs } from '../paths'
+  import {
+    addTab, app, closeTab, goBack, goForward, goToInput, goUp, moveTab, navigate, panes, refresh,
+    selectTab, settings, startSearch, stopSearch, ui, updateTitle, type Pane,
+  } from '../store.svelte'
+  import FileList from './FileList.svelte'
+  import Glyph from './Glyph.svelte'
+
+  let { paneIdx }: { paneIdx: number } = $props()
+  const pane: Pane = $derived(panes[paneIdx])
+  const tab = $derived(pane.tab)
+  const active = $derived(app.activePane === paneIdx)
+
+  // ---------------------------------------------------------------- address bar
+  let editing = $state(false)
+  let addrInput: HTMLInputElement | undefined = $state()
+  let addrValue = $state('')
+
+  async function editAddress() {
+    app.activePane = paneIdx
+    addrValue = tab.path === DRIVES ? '' : tab.path
+    editing = true
+    await tick()
+    addrInput?.focus()
+    addrInput?.select()
+  }
+  function addrKey(e: KeyboardEvent) {
+    if (e.key === 'Enter') {
+      editing = false
+      goToInput(tab, addrValue)
+      ui.focusList[paneIdx]()
+    } else if (e.key === 'Escape') {
+      editing = false
+      ui.focusList[paneIdx]()
+    }
+  }
+
+  // ---------------------------------------------------------------- filter / search
+  let filterEl: HTMLInputElement | undefined = $state()
+  let searchMode = $state(false)
+  let searchText = $state('')
+
+  async function focusFilter(initial?: string) {
+    app.activePane = paneIdx
+    if (initial === '\u0000search') {
+      searchMode = true
+      searchText = tab.searchActive ? tab.searchQuery : tab.filter
+    } else if (initial) {
+      if (searchMode) searchText += initial
+      else tab.filter = tab.filter + initial
+    }
+    await tick()
+    filterEl?.focus()
+    if (!initial) filterEl?.select()
+  }
+
+  function filterKey(e: KeyboardEvent) {
+    const value = (e.target as HTMLInputElement).value
+    if (e.key === 'Enter') {
+      e.preventDefault()
+      if (searchMode || tab.searchActive || e.ctrlKey || value.trim()) {
+        startSearch(tab, value)
+        searchMode = true
+        searchText = value
+        tab.filter = ''
+      }
+      ui.focusList[paneIdx]()
+    } else if (e.key === 'Escape') {
+      e.preventDefault()
+      if (tab.searchActive) stopSearch(tab)
+      tab.filter = ''
+      searchMode = false
+      searchText = ''
+      ui.focusList[paneIdx]()
+    } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault()
+      ui.focusList[paneIdx]()
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: e.key, code: e.code, bubbles: true }))
+    }
+  }
+
+  function clearSearch() {
+    if (tab.searchActive) stopSearch(tab)
+    tab.filter = ''
+    searchMode = false
+    searchText = ''
+  }
+
+  // Leaving search when the tab navigates elsewhere
+  $effect(() => {
+    if (!tab.searchActive && searchMode && !document.activeElement?.isSameNode(filterEl ?? null)) {
+      searchMode = false
+      searchText = ''
+    }
+  })
+
+  onMount(() => {
+    ui.editAddress[paneIdx] = editAddress
+    ui.focusFilter[paneIdx] = focusFilter
+  })
+
+  // ---------------------------------------------------------------- tabs drag-reorder
+  let dragTab: number | null = null
+  function tabDown(e: PointerEvent, i: number) {
+    if (e.button === 1) {
+      e.preventDefault()
+      closeTab(paneIdx, i)
+      return
+    }
+    if (e.button !== 0) return
+    selectTab(paneIdx, i)
+    dragTab = i
+    window.addEventListener(
+      'pointerup',
+      (ev) => {
+        const el = document.elementFromPoint(ev.clientX, ev.clientY)?.closest<HTMLElement>('[data-tab-index]')
+        if (el && dragTab != null && el.dataset.pane === String(paneIdx)) {
+          const to = Number(el.dataset.tabIndex)
+          if (to !== dragTab) moveTab(paneIdx, dragTab, to)
+        }
+        dragTab = null
+      },
+      { once: true },
+    )
+  }
+
+  const cr = $derived(crumbs(tab.path))
+
+  // Keep the deepest folder visible when the path is longer than the bar
+  function scrollEnd(node: HTMLElement, _path: string) {
+    const go = () => (node.scrollLeft = node.scrollWidth)
+    go()
+    const ro = new ResizeObserver(go)
+    ro.observe(node)
+    return { update: () => requestAnimationFrame(go), destroy: () => ro.disconnect() }
+  }
+</script>
+
+<!-- svelte-ignore a11y_no_static_element_interactions -->
+<section class="pane" class:active onpointerdown={() => { if (!active) { app.activePane = paneIdx; updateTitle() } }}>
+  <div class="tabs">
+    {#each pane.tabs as tb, i (tb.id)}
+      <div
+        class="tab"
+        class:current={i === pane.active}
+        data-tab-index={i}
+        data-pane={paneIdx}
+        data-drop={tb.path !== DRIVES ? tb.path : undefined}
+        onpointerdown={(e) => tabDown(e, i)}
+        title={tb.path === DRIVES ? t('thisPC') : tb.path}
+      >
+        <span class="ellipsis">{tb.searchActive ? '🔍 ' : ''}{tb.title}</span>
+        <button class="x" onpointerdown={(e) => e.stopPropagation()} onclick={() => closeTab(paneIdx, i)} aria-label={t('closeTab')}>
+          <Glyph name="close" size={12} />
+        </button>
+      </div>
+    {/each}
+    <button class="icon-btn" onclick={() => addTab(paneIdx, tab.path)} title="{t('newTab')} (Ctrl+T)"><Glyph name="plus" /></button>
+  </div>
+
+  <div class="bar">
+    <button class="icon-btn" disabled={!tab.canBack} onclick={() => goBack(tab)} title="{t('back')} (Alt+←)"><Glyph name="back" /></button>
+    <button class="icon-btn" disabled={!tab.canFwd} onclick={() => goForward(tab)} title="{t('forward')} (Alt+→)"><Glyph name="forward" /></button>
+    <button class="icon-btn" disabled={tab.path === DRIVES} onclick={() => goUp(tab)} title="{t('goUp')} (Alt+↑)"><Glyph name="up" /></button>
+    <button class="icon-btn" onclick={() => refresh(tab)} title="{t('refresh')} (F5)"><Glyph name="refresh" /></button>
+
+    {#if editing}
+      <input class="addr" bind:this={addrInput} bind:value={addrValue} onkeydown={addrKey} onblur={() => (editing = false)} spellcheck="false" />
+    {:else}
+      <!-- svelte-ignore a11y_click_events_have_key_events -->
+      <div class="addr crumbs" use:scrollEnd={tab.path} onclick={(e) => { if (e.target === e.currentTarget) editAddress() }}>
+        {#each cr as c, i (c.path)}
+          {#if i > 0}<span class="sep"><Glyph name="chevron" size={12} /></span>{/if}
+          <button class="crumb" data-drop={c.path !== DRIVES ? c.path : undefined} onclick={() => navigate(tab, c.path)}>
+            {#if i === 0}<Glyph name="pc" size={14} />{#if cr.length === 1}&nbsp;{t('thisPC')}{/if}{:else}{c.label}{/if}
+          </button>
+        {/each}
+      </div>
+    {/if}
+
+    <div class="filter" class:searching={searchMode || tab.searchActive}>
+      <button class="icon-btn mode" class:on={searchMode || tab.searchActive} onclick={() => { searchMode = !searchMode; focusFilter() }} title={t('searchSub') + ' (Ctrl+Shift+F)'}>
+        <Glyph name="search" size={14} />
+      </button>
+      {#if searchMode || tab.searchActive}
+        <input bind:this={filterEl} bind:value={searchText} onkeydown={filterKey} placeholder={t('searchPlaceholder')} spellcheck="false" />
+      {:else}
+        <input bind:this={filterEl} bind:value={tab.filter} onkeydown={filterKey} placeholder={t('filterPlaceholder')} spellcheck="false" />
+      {/if}
+      {#if tab.filter || tab.searchActive || searchText}
+        <button class="icon-btn" onclick={clearSearch}><Glyph name="close" size={12} /></button>
+      {/if}
+    </div>
+  </div>
+
+  {#if tab.searchActive}
+    <div class="searchinfo">
+      {#if tab.searchRunning}
+        <span class="spin"></span> {t('searching', { n: tab.searchResults.length })}
+      {:else}
+        {t('searchResults', { n: tab.searchResults.length, q: tab.searchQuery })}
+        {#if tab.searchTruncated}· {t('searchTruncated', { n: tab.searchResults.length })}{/if}
+      {/if}
+    </div>
+  {/if}
+
+  <FileList {tab} {paneIdx} />
+</section>
+
+<style>
+  .pane {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    background: var(--bg);
+    border-top: 2px solid transparent;
+  }
+  .pane + :global(.pane) {
+    border-left: 1px solid var(--border);
+  }
+  :global(.dual) .pane.active {
+    border-top-color: var(--accent);
+  }
+  .tabs {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    padding: 6px 6px 0;
+    background: var(--panel);
+    overflow-x: auto;
+    flex: none;
+  }
+  .tabs::-webkit-scrollbar {
+    height: 0;
+  }
+  .tab {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    max-width: 220px;
+    min-width: 90px;
+    height: calc(var(--fs) * 2.4);
+    padding: 0 6px 0 12px;
+    border-radius: 8px 8px 0 0;
+    color: var(--text2);
+    flex: 0 1 auto;
+  }
+  .tab:hover {
+    background: var(--hover);
+  }
+  .tab.current {
+    background: var(--bg);
+    color: var(--text);
+  }
+  .tab span {
+    flex: 1;
+    line-height: 2.2;
+  }
+  .x {
+    width: 18px;
+    height: 18px;
+    border-radius: 4px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    opacity: 0;
+    color: var(--text2);
+  }
+  .tab:hover .x,
+  .tab.current .x {
+    opacity: 1;
+  }
+  .x:hover {
+    background: var(--bg3);
+  }
+  .bar {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    padding: 6px 8px;
+    border-bottom: 1px solid var(--border);
+    flex: none;
+  }
+  .addr {
+    flex: 1;
+    min-width: 90px;
+    margin: 0 6px;
+    height: calc(var(--fs) * 2.4);
+  }
+  .crumbs {
+    display: flex;
+    align-items: center;
+    background: var(--bg2);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 0 4px;
+    overflow: hidden;
+    white-space: nowrap;
+    cursor: text;
+  }
+  .crumb {
+    padding: 0 6px;
+    border-radius: 4px;
+    display: flex;
+    align-items: center;
+    height: 80%;
+    line-height: 2;
+    flex: none;
+    max-width: 260px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .crumb:hover {
+    background: var(--hover);
+  }
+  .sep {
+    color: var(--text3);
+    flex: none;
+  }
+  .filter {
+    display: flex;
+    align-items: center;
+    width: clamp(130px, 30%, 320px);
+    flex: none;
+    background: var(--bg2);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    height: calc(var(--fs) * 2.4);
+    padding-right: 2px;
+  }
+  .filter:focus-within {
+    border-color: var(--accent);
+  }
+  .filter.searching {
+    border-color: var(--accent);
+  }
+  .filter input {
+    flex: 1;
+    min-width: 0;
+    border: none;
+    background: transparent;
+    padding: 0 4px;
+  }
+  .filter .icon-btn {
+    width: 24px;
+    height: 24px;
+  }
+  .searchinfo {
+    padding: 4px 14px;
+    font-size: 0.9em;
+    color: var(--text2);
+    background: var(--bg2);
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .spin {
+    width: 10px;
+    height: 10px;
+    border: 2px solid var(--accent);
+    border-right-color: transparent;
+    border-radius: 50%;
+    animation: spin 0.8s linear infinite;
+  }
+  @keyframes spin {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+</style>

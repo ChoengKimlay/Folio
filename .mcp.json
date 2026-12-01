@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "folio-webview": {
+      "command": "cmd",
+      "args": ["/c", "npx", "-y", "chrome-devtools-mcp@latest", "--browserUrl", "http://127.0.0.1:9222"]
+    }
+  }
+}
