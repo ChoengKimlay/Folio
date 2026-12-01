@@ -33,6 +33,8 @@
     z-index: 55;
     display: flex;
     height: var(--top-h);
+    /* covers a corner pane's +/▾ cleanly when the pane is too narrow for both */
+    background: var(--panel);
   }
   button {
     width: 46px;

@@ -8,7 +8,7 @@
     setFolderScope, toggleBookmark, selectTab, settings, startSearch, stopSearch, topPanes, ui, updateTitle, viewOf, type Pane,
   } from '../store.svelte'
   import FileList from './FileList.svelte'
-  import { foldersPopup, mainMenu, runCommand, shortcutFor } from '../commands'
+  import { foldersPopup, mainMenu, runCommand, withKey } from '../commands'
   import Glyph, { type GlyphName } from './Glyph.svelte'
   import Icon from './Icon.svelte'
 
@@ -20,6 +20,8 @@
   // Title bar: the top-left pane holds ☰ and the sidebar toggle while the sidebar is hidden;
   // the top-right pane leaves room for the window controls unless the preview panel owns that corner
   const tops = $derived(settings.split ? topPanes(settings.split) : [paneIdx])
+  // only tab rows along the window's top edge act as title bar (drag / double-click maximise)
+  const top = $derived(tops.includes(paneIdx))
   const lead = $derived(!settings.sidebar && tops[0] === paneIdx)
   const corner = $derived(!settings.preview && tops[tops.length - 1] === paneIdx)
   const tabGlyph = (p: string): GlyphName => (p === DRIVES ? 'pc' : p === TRASH ? 'trash' : isRoot(p) ? 'drive' : 'folder')
@@ -177,10 +179,6 @@
   const scope = $derived(folderScope(tab))
   const marked = $derived(bookmarks.some((b) => samePath(b.path, tab.path)))
   const nameOf = (p: string) => basename(p) || p
-  const withKey = (label: string, id: string) => {
-    const k = shortcutFor(id)
-    return k ? `${label} (${k})` : label
-  }
   const scopeTip = $derived.by(() => {
     const from = inheritedFrom(tab.path)
     if (scope === 'this' || scope === 'sub') return t(scope === 'this' ? 'scopeTipThis' : 'scopeTipSub')
@@ -214,6 +212,21 @@
   const count = (shown: number, all: number) => (shown === all || viewOf(tab) === 'tree' ? `${shown}` : `${shown}/${all}`)
 
   // Keep the deepest folder visible when the path is longer than the bar
+  // Keep the active tab inside the (possibly narrow) tab strip
+  function showActive(node: HTMLElement, i: number) {
+    const go = () => {
+      const el = node.children[i] as HTMLElement | undefined
+      if (!el) return
+      const l = el.offsetLeft - node.offsetLeft
+      if (l < node.scrollLeft) node.scrollLeft = l
+      else if (l + el.offsetWidth > node.scrollLeft + node.clientWidth) node.scrollLeft = l + el.offsetWidth - node.clientWidth
+    }
+    requestAnimationFrame(go)
+    const ro = new ResizeObserver(go)
+    ro.observe(node)
+    return { update: (n: number) => { i = n; requestAnimationFrame(go) }, destroy: () => ro.disconnect() }
+  }
+
   function scrollEnd(node: HTMLElement, _path: string) {
     const go = () => (node.scrollLeft = node.scrollWidth)
     go()
@@ -226,12 +239,12 @@
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <section class="pane" data-pane={paneIdx} class:active onpointerdown={() => { if (!active) { app.activePane = paneIdx; updateTitle() } }}>
   <!-- empty space here (and in .strip between tabs) drags the window; double-click maximises (Tauri's drag region) -->
-  <div class="tabs" class:corner data-tauri-drag-region>
+  <div class="tabs" class:corner data-tauri-drag-region={top ? '' : undefined}>
     {#if lead}
       <button class="icon-btn" onclick={mainMenu} title={t('mainMenu')} aria-label={t('mainMenu')}><Glyph name="menu" /></button>
       <button class="icon-btn" onclick={() => runCommand('toggleSidebar')} title={withKey(t('toggleSidebar'), 'toggleSidebar')}><Glyph name="sidebar" /></button>
     {/if}
-    <div class="strip" data-tauri-drag-region>
+    <div class="strip" data-tauri-drag-region={top ? '' : undefined} use:showActive={pane.active}>
       {#each pane.tabs as tb, i (tb.id)}
         <div
           class="tab"
@@ -253,7 +266,7 @@
     </div>
     <button class="icon-btn" onclick={() => addTab(paneIdx, tab.path)} title={withKey(t('newTab'), 'newTab')}><Glyph name="plus" /></button>
     <button class="icon-btn" onclick={tabList} title={t('tabList')} aria-label={t('tabList')}><Glyph name="down" /></button>
-    <div class="drag" data-tauri-drag-region></div>
+    <div class="drag" data-tauri-drag-region={top ? '' : undefined}></div>
   </div>
 
   <div class="bar">
@@ -343,6 +356,7 @@
     padding: 6px 6px 0;
     background: var(--panel);
     flex: none;
+    overflow: hidden;
   }
   /* room for the fixed window controls (3 × 46px) */
   .tabs.corner {
@@ -354,7 +368,8 @@
     align-items: center;
     gap: 2px;
     height: 100%;
-    min-width: 0;
+    /* always room for one tab (the active one, kept in view); the drag space gives way first */
+    min-width: 90px;
     overflow-x: auto;
   }
   .strip::-webkit-scrollbar {
@@ -362,7 +377,7 @@
   }
   .drag {
     flex: 1;
-    min-width: 40px;
+    min-width: 8px;
     height: 100%;
   }
   .tab {

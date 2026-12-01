@@ -6,7 +6,7 @@
   import {
     activeTab, addTab, app, bookmarks, navigate, prompt, rankedRecents, removeRecent, settings, sys, toggleBookmark, ui, type MenuItem,
   } from '../store.svelte'
-  import { mainMenu, runCommand, shortcutFor } from '../commands'
+  import { mainMenu, runCommand, withKey } from '../commands'
   import Glyph, { type GlyphName } from './Glyph.svelte'
   import Icon from './Icon.svelte'
   import FolderTree from './FolderTree.svelte'
@@ -133,7 +133,7 @@
   <!-- title bar part over the sidebar: its empty space drags the window -->
   <div class="head" data-tauri-drag-region>
     <button class="icon-btn" onclick={mainMenu} title={t('mainMenu')} aria-label={t('mainMenu')}><Glyph name="menu" /></button>
-    <button class="icon-btn" onclick={() => runCommand('toggleSidebar')} title="{t('toggleSidebar')} ({shortcutFor('toggleSidebar')})"><Glyph name="sidebar" /></button>
+    <button class="icon-btn" onclick={() => runCommand('toggleSidebar')} title={withKey(t('toggleSidebar'), 'toggleSidebar')}><Glyph name="sidebar" /></button>
   </div>
   <div class="filter">
     <span class="ic"><Glyph name="search" size={24} /></span>

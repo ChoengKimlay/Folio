@@ -373,6 +373,12 @@ export function shortcutFor(id: string) {
   return c ? (keysOf(c)[0] ?? '') : ''
 }
 
+/** "Label (Ctrl+X)" for a tooltip, or just the label when the command has no key. */
+export const withKey = (label: string, id: string) => {
+  const k = shortcutFor(id)
+  return k ? `${label} (${k})` : label
+}
+
 function isPrintable(e: KeyboardEvent) {
   if (e.ctrlKey || e.altKey || e.metaKey) return false
   return e.key.length === 1 ? e.key !== ' ' : /[^\x00-\x7F]/.test(e.key)
