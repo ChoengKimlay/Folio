@@ -20,8 +20,12 @@
   let active = $state(ROWS.findIndex(([id]) => id === viewLabel(activeTab())))
   let pos = $state({ right: 8, bottom: 40 })
 
+  let popup: HTMLDivElement | undefined
   function close() {
     app.viewPopup = false
+    // Back to the list, unless focus already went somewhere other than the popup or the button that opened it
+    const f = document.activeElement
+    if (!f || f === document.body || popup?.contains(f) || f.closest('.status .view-btn')) ui.focusList[app.activePane]()
   }
 
   function pick(i: number) {
@@ -47,7 +51,6 @@
         break
       case 'Escape':
         close()
-        ui.focusList[app.activePane]()
         break
       default:
         return
@@ -68,7 +71,7 @@
 <!-- click, not pointerdown: the click must not land on the view button after the catcher is gone (it would reopen) -->
 <!-- svelte-ignore a11y_no_static_element_interactions, a11y_click_events_have_key_events -->
 <div class="catch" onclick={close} oncontextmenu={(e) => { e.preventDefault(); close() }}></div>
-<div class="popup" style="right:{pos.right}px; bottom:{pos.bottom}px">
+<div class="popup" bind:this={popup} style="right:{pos.right}px; bottom:{pos.bottom}px">
   <div class="rows" role="menu">
     {#each ROWS as [id, glyph], i}
       <button role="menuitemradio" aria-checked={current === i} class:current={current === i} class:active={active === i} onpointerenter={() => (active = i)} onclick={() => pick(i)}>
