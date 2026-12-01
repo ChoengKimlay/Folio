@@ -9,11 +9,13 @@
     openEntry, paste, refresh, selectOnly, selectRange, settings, showProps, startRename, sys,
     targetEntries, targets, toggleBookmark, transfer, otherPane, calcSizes, ui, bookmarks,
     type MenuItem, type SortKey, type Tab, toast, groupFn, compressItems, extractItems, selectAll,
-    selectByPattern, invertSelection, setPaneCount, type GroupBy,
+    selectByPattern, invertSelection, setPaneCount, splitPane, closePane, evenPanes, openWindow, restoreItems, purgeItems, pasteShortcuts, type GroupBy, zoomOf, setZoom, viewOf, groupOf, setView,
+    setGroup, setSort, rememberView, toggleTree, cycleFolderView, folderViews, type ViewMode,
   } from '../store.svelte'
-  import { duplicate, GROUP_LABEL, gridInfo, nativeMenu, shortcutFor } from '../commands'
-  import { isWin, samePath } from '../paths'
+  import { collapseGroups, duplicate, GROUP_LABEL, gridInfo, nativeMenu, shortcutFor, zoomBy } from '../commands'
+  import { isWin, samePath, TRASH } from '../paths'
   import FileIcon from './FileIcon.svelte'
+  import Glyph from './Glyph.svelte'
 
   let { tab, paneIdx }: { tab: Tab; paneIdx: number } = $props()
 
@@ -24,36 +26,65 @@
 
   const isActive = $derived(app.activePane === paneIdx)
   const isDrives = $derived(tab.path === DRIVES)
-  const grid = $derived(settings.view === 'grid' && !isDrives)
-  const rowH = $derived(Math.round(settings.fontSize * 2.45))
-  const tileW = $derived(Math.round(settings.fontSize * 9.2))
-  const tileH = $derived(Math.round(settings.fontSize * 10.4))
+  const isTrash = $derived(tab.path === TRASH)
+  const mode: ViewMode = $derived(isDrives ? 'details' : viewOf(tab))
+  // "grid" = tile layout: thumbnails, or (listMode) compact name columns
+  const grid = $derived(mode === 'grid' || mode === 'list')
+  const listMode = $derived(mode === 'list')
+  const tree = $derived(mode === 'tree' && !tab.searchActive)
+  const baseSegs = $derived(tab.path.split(/[\\/]/).filter(Boolean).length)
+  const depthOf = (e: Entry) => Math.max(0, e.path.split(/[\\/]/).filter(Boolean).length - baseSegs - 1)
+  // Content zoom (per folder). Detail rows never go below the base height (stacked Khmer
+  // glyphs would clip), so zooming out only shrinks thumbnails.
+  const zoom = $derived(zoomOf(tab.path))
+  // Row spacing only ever adds height: stacked Khmer glyphs need the default as a minimum
+  const baseRow = $derived(Math.round(settings.fontSize * (2.45 + settings.rowSpacing * 0.3)))
+  const rowH = $derived(Math.round(baseRow * Math.max(1, zoom)))
+  const tileW = $derived(Math.round(settings.fontSize * (listMode ? 17 : 9.2) * zoom))
+  const tileH = $derived(listMode ? rowH : Math.round(settings.fontSize * (3.5 + 6.9 * zoom)))
   const cols = $derived(grid ? Math.max(1, Math.floor((width - 12) / tileW)) : 1)
   const itemH = $derived(grid ? tileH : rowH)
   // Details view with "Group by": a header row before each group
-  type Header = { group: string; n: number }
+  type Header = { group: string; n: number; closed: boolean }
   type Row = Entry | Header
   const isHeader = (r: Row): r is Header => 'group' in r
-  const group = $derived(!grid && !isDrives ? groupFn(settings.groupBy) : null)
+  const group = $derived(!grid && !isDrives && !tree ? groupFn(groupOf(tab)) : null)
   const rows: Row[] = $derived.by(() => {
     if (!group) return tab.view
     const out: Row[] = []
     let h = null as Header | null
-    for (const e of tab.view) {
-      const g = t(group(e).label)
-      if (h?.group !== g) out.push((h = { group: g, n: 0 }))
+    for (const e of tab.sorted) {
+      const g = group(e).label
+      if (h?.group !== g) out.push((h = { group: g, n: 0, closed: tab.collapsed.has(g) }))
       h.n++
-      out.push(e)
+      if (!h.closed) out.push(e)
     }
     return out
   })
+
+  function toggleGroup(g: string) {
+    const s = new Set(tab.collapsed)
+    if (!s.delete(g)) s.add(g)
+    tab.collapsed = s
+  }
+
+  /** Name as shown: without the extension when "show extensions" is off. */
+  const shown = (e: Entry) => (settings.showExt || e.isDir || !e.ext ? e.name : e.name.slice(0, -(e.ext.length + 1)))
+
+  function toggleOne(e: Entry) {
+    const s = new Set(tab.selected)
+    if (!s.delete(e.path)) s.add(e.path)
+    tab.selected = s
+    tab.focus = e.path
+    tab.anchor = e.path
+  }
   const rowCount = $derived(grid ? Math.ceil(tab.view.length / cols) : rows.length)
-  const headerH = $derived(grid ? 0 : rowH)
+  const headerH = $derived(grid ? 0 : baseRow)
   const start = $derived(Math.max(0, Math.floor(scrollTop / itemH) - 4))
   const end = $derived(Math.min(rowCount, Math.ceil((scrollTop + height) / itemH) + 4))
   const visible: Row[] = $derived(grid ? tab.view.slice(start * cols, end * cols) : rows.slice(start, end))
   const cutSet = $derived(clipboard.mode === 'cut' ? new Set(clipboard.paths) : new Set<string>())
-  const showLocation = $derived(tab.searchActive && width > 640)
+  const showLocation = $derived((tab.searchActive || isTrash) && width > 640)
   const showType = $derived(width > 760)
   const showDate = $derived(width > 520)
   const tpl = $derived(
@@ -103,6 +134,7 @@
 
   onMount(() => {
     ui.focusList[paneIdx] = () => box?.focus()
+    ui.fitColumns[paneIdx] = fitColumns
     ui.visible[paneIdx] = () => {
       // rows fully or partly below the sticky header
       const top = box.scrollTop
@@ -117,7 +149,18 @@
       width = box.clientWidth
     })
     ro.observe(box)
-    return () => ro.disconnect()
+    // Ctrl+wheel zooms the listing; needs a non-passive listener to stop the page scrolling
+    const wheel = (e: WheelEvent) => {
+      if (!e.ctrlKey) return
+      e.preventDefault()
+      setZoom(tab.path, zoomOf(tab.path) + (e.deltaY < 0 ? 0.1 : -0.1))
+      tab.scrollToFocus++
+    }
+    box.addEventListener('wheel', wheel, { passive: false })
+    return () => {
+      ro.disconnect()
+      box.removeEventListener('wheel', wheel)
+    }
   })
 
   function onScroll() {
@@ -152,7 +195,7 @@
     if (!press) return
     if (Math.hypot(e.clientX - press.x, e.clientY - press.y) > 6) {
       const paths = tab.selected.has(press.path) ? targets(tab) : [press.path]
-      if (!isDrives) app.drag = { paths, x: e.clientX, y: e.clientY, target: null, copy: e.ctrlKey }
+      if (!isDrives && !isTrash) app.drag = { paths, x: e.clientX, y: e.clientY, target: null, copy: e.ctrlKey }
       press = null
       window.removeEventListener('pointermove', move)
     }
@@ -189,11 +232,21 @@
     app.activePane = paneIdx
     if (!tab.selected.has(entry.path)) selectOnly(tab, entry.path)
     // Shift+right-click: Explorer's full menu, like Windows 11
-    if (e.shiftKey && isWin) return nativeMenu(tab, e.clientX, e.clientY, true)
+    if (e.shiftKey && isWin && !isTrash) return nativeMenu(tab, e.clientX, e.clientY, true)
     const sel = targetEntries(tab)
     const one = sel.length === 1 ? sel[0] : null
     const more: MenuItem[] = isWin ? ['sep', { label: t('moreOptions'), icon: 'dots', hint: k('moreOptions'), run: () => nativeMenu(tab, e.clientX, e.clientY) }] : []
     const items: MenuItem[] = []
+    if (isTrash) {
+      items.push(
+        { label: t('restore'), icon: 'refresh', run: () => restoreItems(tab) },
+        { label: t('deletePermanent'), icon: 'trashX', hint: 'Del', danger: true, run: () => purgeItems(tab) },
+        'sep',
+        { label: t('copyName'), icon: 'text', run: () => copyText(sel.map((x) => x.name).join('\n')) },
+      )
+      app.menu = { x: e.clientX, y: e.clientY, items }
+      return
+    }
     if (isDrives) {
       items.push(
         { label: t('open'), icon: 'open', run: () => openEntry(tab, entry) },
@@ -211,6 +264,7 @@
       items.push(
         { label: t('openNewTab'), icon: 'tab', hint: 'Ctrl+Enter', run: () => openEntry(tab, one, 'tab') },
         { label: t('openOther'), icon: 'split', run: () => openEntry(tab, one, 'other') },
+        { label: t('newWindow'), icon: 'open', run: () => openWindow(one.path) },
       )
     }
     if (one && !one.isDir) items.push({ label: t('openWith'), icon: 'app', run: () => api.openWith(one.path).catch(err) })
@@ -263,7 +317,7 @@
   }
 
   function sortItem(key: SortKey, label: Parameters<typeof t>[0]): MenuItem {
-    return { label: t(label), checked: tab.sortKey === key, run: () => { tab.sortKey = key; tab.sortDir = key === 'name' || key === 'type' ? 1 : -1 } }
+    return { label: t(label), checked: tab.sortKey === key, run: () => setSort(tab, key, key === 'name' || key === 'type' ? 1 : -1) }
   }
 
   function bgMenu(e: MouseEvent) {
@@ -271,30 +325,67 @@
     app.activePane = paneIdx
     tab.selected = new Set()
     if (isDrives) return
-    const group = (g: GroupBy): MenuItem => ({ label: t(GROUP_LABEL[g]), checked: settings.groupBy === g, run: () => (settings.groupBy = g) })
+    if (isTrash) {
+      app.menu = { x: e.clientX, y: e.clientY, items: [
+        { label: t('emptyBin'), icon: 'trashX', danger: true, run: () => purgeItems(tab, true) },
+        { label: t('refresh'), icon: 'refresh', hint: 'F5', run: () => refresh(tab) },
+      ] }
+      return
+    }
+    const group = (g: GroupBy): MenuItem => ({ label: t(GROUP_LABEL[g]), checked: groupOf(tab) === g, run: () => setGroup(tab, g) })
+    const view = (v: ViewMode, label: Parameters<typeof t>[0], id: string): MenuItem => ({ label: t(label), checked: mode === v, hint: k(id), run: () => setView(tab, v) })
+    const fv = folderViews[tab.path.toLowerCase()]
     const items: MenuItem[] = [
       { label: t('paste'), icon: 'paste', hint: k('paste'), run: () => paste(tab) },
+      ...(isWin && clipboard.paths.length ? [{ label: t('pasteShortcut'), icon: 'link', run: () => pasteShortcuts(tab) } as MenuItem] : []),
       { label: t('newMenu'), icon: 'plus', items: [
         { label: t('newFolder'), icon: 'folderPlus', hint: k('newFolder'), run: () => newFolder(tab) },
         { label: t('newFile'), icon: 'file', hint: k('newFile'), run: () => newFile(tab) },
       ] },
       'sep',
       { label: t('view'), icon: 'eye', items: [
-        { label: t('viewDetails'), checked: settings.view === 'details', hint: k('viewDetails'), run: () => (settings.view = 'details') },
-        { label: t('viewGrid'), checked: settings.view === 'grid', hint: k('viewGrid'), run: () => (settings.view = 'grid') },
+        view('details', 'viewDetails', 'viewDetails'),
+        view('tree', 'viewTree', 'viewTree'),
+        view('list', 'viewList', 'viewList'),
+        view('grid', 'viewGrid', 'viewGrid'),
+        'sep',
+        { label: t('folderView'), checked: !!fv, hint: fv ? t(fv.sub ? 'folderViewSubShort' : 'folderViewThisShort') : undefined, run: () => cycleFolderView(tab) },
+        'sep',
+        { label: t('zoomIn'), hint: k('zoomIn'), run: () => zoomBy(0.25) },
+        { label: t('zoomOut'), hint: k('zoomOut'), run: () => zoomBy(-0.25) },
+        { label: t('zoomReset'), hint: k('zoomReset'), run: () => setZoom(tab.path, 1) },
         'sep',
         { label: t('toggleHidden'), checked: settings.showHidden, hint: k('toggleHidden'), run: () => (settings.showHidden = !settings.showHidden) },
+        { label: t('showExt'), checked: settings.showExt, run: () => (settings.showExt = !settings.showExt) },
+        { label: t('toggleFiles'), checked: settings.showFiles, run: () => (settings.showFiles = !settings.showFiles || !settings.showFolders) },
+        { label: t('toggleFolders'), checked: settings.showFolders, run: () => (settings.showFolders = !settings.showFolders || !settings.showFiles) },
+        { label: t('showCheckboxes'), checked: settings.checkboxes, run: () => (settings.checkboxes = !settings.checkboxes) },
+        { label: t('fitColumns'), hint: k('fitColumns'), run: fitColumns },
       ] },
       { label: t('sortBy'), icon: 'sort', items: [
-        sortItem('name', 'name'), sortItem('modified', 'modified'), sortItem('type', 'type'), sortItem('size', 'size'),
+        sortItem('name', 'name'), sortItem('modified', 'modified'), sortItem('created', 'created'), sortItem('type', 'type'), sortItem('size', 'size'),
         'sep',
         { label: t('ascending'), checked: tab.sortDir === 1, run: () => (tab.sortDir = 1) },
         { label: t('descending'), checked: tab.sortDir === -1, run: () => (tab.sortDir = -1) },
       ] },
-      { label: t('groupBy'), icon: 'group', items: [group('none'), group('type'), group('date')] },
-      { label: t('layout'), icon: 'layout', items: [1, 2, 3, 4].map((n) => ({
+      { label: t('groupBy'), icon: 'group', items: [
+        group('none'), group('type'), group('name'), group('size'), group('date'), group('created'),
+        'sep',
+        { label: t('collapseGroups'), run: () => collapseGroups(tab, true) },
+        { label: t('expandGroups'), run: () => collapseGroups(tab, false) },
+      ] },
+      { label: t('layout'), icon: 'layout', items: [
+        { label: t('splitRight'), icon: 'split', hint: k('splitRight'), run: () => splitPane('row') },
+        { label: t('splitDown'), icon: 'layout', hint: k('splitDown'), run: () => splitPane('col') },
+        ...(settings.paneCount > 1 ? [
+          { label: t('evenPanes'), run: evenPanes },
+          { label: t('closePane'), icon: 'close', run: () => closePane(paneIdx) },
+        ] as MenuItem[] : []),
+        'sep',
+        ...[1, 2, 3, 4].map((n): MenuItem => ({
         label: t(('layout' + n) as Parameters<typeof t>[0]), checked: settings.paneCount === n, hint: k('layout' + n), run: () => setPaneCount(n),
-      })) },
+        })),
+      ] },
       'sep',
       { label: t('selectAll'), icon: 'select', hint: k('selectAll'), run: () => selectAll(tab) },
       { label: t('selectPattern'), icon: 'select', hint: k('selectPattern'), run: () => selectByPattern(tab) },
@@ -318,7 +409,9 @@
       tab.sortKey = k
       tab.sortDir = k === 'name' || k === 'type' || k === 'location' ? 1 : -1
     }
+    rememberView(tab)
   }
+
 
   function resizeCol(e: PointerEvent, key: keyof typeof settings.cols) {
     e.preventDefault()
@@ -328,6 +421,20 @@
     const mv = (ev: PointerEvent) => (settings.cols[key] = Math.max(60, Math.min(600, w0 - (ev.clientX - x0))))
     window.addEventListener('pointermove', mv)
     window.addEventListener('pointerup', () => window.removeEventListener('pointermove', mv), { once: true })
+  }
+
+  /** Size the date / type / size / folder columns to their widest visible text. */
+  function fitColumns() {
+    const ctx = document.createElement('canvas').getContext('2d')
+    if (!ctx || grid) return
+    const css = getComputedStyle(box)
+    ctx.font = `${parseFloat(css.fontSize) * 0.93}px ${css.fontFamily}`
+    const w = (texts: string[], min: number) => Math.min(600, Math.max(min, ...texts.map((x) => Math.ceil(ctx.measureText(x).width) + 22)))
+    const v = tab.view
+    settings.cols.modified = w(v.map((e) => formatDate(e.modified, settings.lang)), 70)
+    settings.cols.type = w(v.map(typeLabel), 60)
+    settings.cols.size = w(v.map(sizeLabel), 60)
+    if (tab.searchActive) settings.cols.location = w(v.map((e) => parent(e.path) ?? ''), 90)
   }
 
   const typeLabel = (e: Entry) =>
@@ -355,9 +462,19 @@
       node.setSelectionRange(0, dot > 0 && !tab.view.find((x) => x.path === tab.renaming)?.isDir ? dot : name.length)
     })
   }
-  function renameKey(e: KeyboardEvent, entry: Entry) {
+  async function renameKey(e: KeyboardEvent, entry: Entry) {
     e.stopPropagation()
-    if (e.key === 'Enter') commitRename(tab, entry.path, (e.target as HTMLInputElement).value)
+    if (e.key === 'Tab') {
+      e.preventDefault()
+      const v = tab.view
+      const next = v[v.findIndex((x) => x.path === entry.path) + (e.shiftKey ? -1 : 1)]
+      await commitRename(tab, entry.path, (e.target as HTMLInputElement).value)
+      if (next && tab.view.some((x) => x.path === next.path)) {
+        selectOnly(tab, next.path)
+        tab.renaming = next.path
+        tab.scrollToFocus++
+      }
+    } else if (e.key === 'Enter') commitRename(tab, entry.path, (e.target as HTMLInputElement).value)
     else if (e.key === 'Escape') {
       tab.renaming = null
       ui.focusList[paneIdx]()
@@ -384,6 +501,7 @@
 <div
   class="list"
   class:inactive={!isActive}
+  class:dim={settings.dimInactive}
   class:grid
   bind:this={box}
   tabindex="0"
@@ -394,13 +512,13 @@
   style="--rowh:{rowH}px; --tilew:{tileW}px; --tileh:{tileH}px; --c-mod:{settings.cols.modified}px; --c-type:{settings.cols.type}px; --c-size:{settings.cols.size}px; --c-loc:{settings.cols.location}px; --tpl:{tpl}"
 >
   {#if !grid}
-    <div class="header row" class:loc={showLocation}>
+    <div class="header row" class:loc={showLocation} style="height:{baseRow}px">
       <button class="cell name" onclick={() => sortBy('name')}>{t('name')} <i>{sortMark('name')}</i></button>
       {#if showLocation}
-        <button class="cell" onclick={() => sortBy('location')}><span class="rz" onpointerdown={(e) => resizeCol(e, 'location')}></span>{t('location')} <i>{sortMark('location')}</i></button>
+        <button class="cell" onclick={() => sortBy('location')}><span class="rz" onpointerdown={(e) => resizeCol(e, 'location')}></span>{t(isTrash ? 'originalLocation' : 'location')} <i>{sortMark('location')}</i></button>
       {/if}
       {#if showDate}
-        <button class="cell" onclick={() => sortBy('modified')}><span class="rz" onpointerdown={(e) => resizeCol(e, 'modified')}></span>{t('modified')} <i>{sortMark('modified')}</i></button>
+        <button class="cell" onclick={() => sortBy('modified')}><span class="rz" onpointerdown={(e) => resizeCol(e, 'modified')}></span>{t(isTrash ? 'dateDeleted' : 'modified')} <i>{sortMark('modified')}</i></button>
       {/if}
       {#if showType}
         <button class="cell" onclick={() => sortBy('type')}><span class="rz" onpointerdown={(e) => resizeCol(e, 'type')}></span>{t('type')} <i>{sortMark('type')}</i></button>
@@ -413,9 +531,10 @@
     {#each visible as row, i (isHeader(row) ? '\u0000' + row.group : row.path)}
       {@const idx = start * cols + i}
       {#if isHeader(row)}
-        <div class="row group" style="transform:translateY({idx * rowH}px)">
-          <span>{row.group}</span><span class="gn">{row.n}</span><span class="gl"></span>
-        </div>
+        {@const g = row.group}
+        <button class="row group" class:closed={row.closed} style="transform:translateY({idx * rowH}px)" onclick={() => toggleGroup(g)} onpointerdown={(e) => e.stopPropagation()}>
+          <span class="chev"><Glyph name="chevron" size={11} /></span><span>{row.group}</span><span class="gn">{row.n}</span><span class="gl"></span>
+        </button>
       {:else}
       {@const entry = row}
       {@const hint = hints?.get(entry.path)}
@@ -423,8 +542,10 @@
       <!-- svelte-ignore a11y_no_static_element_interactions -->
       <div
         class={grid ? 'tile' : 'row item'}
+        class:lt={listMode}
         class:loc={showLocation}
         class:sel
+        class:alt={settings.altRows && !grid && idx % 2 === 1}
         class:focus={tab.focus === entry.path && isActive}
         class:cut={cutSet.has(entry.path)}
         class:hidden={entry.hidden}
@@ -432,7 +553,7 @@
         style={grid
           ? `transform:translate(${(idx % cols) * tileW + 6}px,${Math.floor(idx / cols) * tileH}px)`
           : `transform:translateY(${idx * rowH}px)`}
-        data-drop={entry.isDir && !isDrives ? entry.path : undefined}
+        data-drop={entry.isDir && !isDrives && !isTrash ? entry.path : undefined}
         onpointerdown={(e) => down(e, entry)}
         ondblclick={() => openEntry(tab, entry)}
         onauxclick={(e) => aux(e, entry)}
@@ -440,36 +561,55 @@
         title={grid ? entry.name : undefined}
       >
         {#if hint}<span class="flash"><b>{hint.slice(0, app.flash?.typed.length)}</b>{hint.slice(app.flash?.typed.length)}</span>{/if}
-        {#if grid}
+        {#if grid && listMode}
+          <FileIcon {entry} kind={kindFor(entry)} size={Math.round(settings.fontSize * 1.35 * Math.max(1, zoom))} />
+          {#if tab.renaming === entry.path}
+            <input class="rename" use:renameInput={entry.name} onkeydown={(e) => renameKey(e, entry)} onblur={(e) => renameBlur(e, entry)} onpointerdown={(e) => e.stopPropagation()} />
+          {:else}
+            <span class="ellipsis lname">{shown(entry)}</span>
+          {/if}
+        {:else if grid}
           <div class="thumb">
             {#if IMAGE_PREVIEW.has(entry.ext)}
               <img src={fileSrc(entry.path)} alt="" loading="lazy" decoding="async" draggable="false" />
             {:else}
-              <FileIcon {entry} kind={kindFor(entry)} size={Math.round(settings.fontSize * 3.6)} />
+              <FileIcon {entry} kind={kindFor(entry)} size={Math.round(settings.fontSize * 3.6 * zoom)} />
             {/if}
           </div>
           {#if tab.renaming === entry.path}
             <input class="rename" use:renameInput={entry.name} onkeydown={(e) => renameKey(e, entry)} onblur={(e) => renameBlur(e, entry)} onpointerdown={(e) => e.stopPropagation()} />
           {:else}
-            <div class="tname">{entry.name}</div>
+            <div class="tname">{shown(entry)}</div>
           {/if}
         {:else}
           <div class="cell name">
-            <FileIcon {entry} kind={kindFor(entry)} size={Math.round(settings.fontSize * 1.35)} />
+            {#if tree}
+              <span class="indent" style="width:{depthOf(entry) * 18}px"></span>
+              {#if entry.isDir}
+                <button class="twisty" class:open={tab.treeOpen.has(entry.path)} onpointerdown={(e) => e.stopPropagation()} onclick={(e) => { e.stopPropagation(); toggleTree(tab, entry) }} aria-label={entry.name}><Glyph name="chevron" size={11} /></button>
+              {:else}
+                <span class="twisty"></span>
+              {/if}
+            {/if}
+            {#if settings.checkboxes && !isDrives}
+              <input type="checkbox" class="pick" checked={sel} onpointerdown={(e) => e.stopPropagation()} onclick={(e) => { e.stopPropagation(); toggleOne(entry) }} aria-label={entry.name} />
+            {/if}
+            <FileIcon {entry} kind={kindFor(entry)} size={Math.round(settings.fontSize * 1.35 * Math.max(1, zoom))} />
             {#if tab.renaming === entry.path}
               <input class="rename" use:renameInput={entry.name} onkeydown={(e) => renameKey(e, entry)} onblur={(e) => renameBlur(e, entry)} onpointerdown={(e) => e.stopPropagation()} />
             {:else}
-              {@const parts = splitName(entry.name)}
+              {@const parts = splitName(shown(entry))}
               {#if parts}
                 <span class="nm" title={entry.name}><span class="ellipsis">{parts[0]}</span><span class="tail">{parts[1]}</span></span>
               {:else}
-                <span class="ellipsis">{entry.name}</span>
+                <span class="ellipsis">{shown(entry)}</span>
               {/if}
               {#if entry.isLink}<span class="badge">↪</span>{/if}
             {/if}
           </div>
           {#if showLocation}
-            <div class="cell dim ellipsis" title={parent(entry.path) ?? ''}>{parent(entry.path)}</div>
+            {@const loc = entry.origin ?? parent(entry.path) ?? ''}
+            <div class="cell dim ellipsis" title={loc}>{loc}</div>
           {/if}
           {#if showDate}<div class="cell dim ellipsis">{formatDate(entry.modified, settings.lang)}</div>{/if}
           {#if showType}<div class="cell dim ellipsis">{typeLabel(entry)}</div>{/if}
@@ -495,7 +635,7 @@
       {:else if tab.filter || tab.searchActive}
         {t('noMatch')}
       {:else}
-        {t('emptyFolder')}
+        {t(isTrash ? 'binEmpty' : 'emptyFolder')}
       {/if}
     </div>
   {/if}
@@ -585,6 +725,64 @@
   .item.sel,
   .tile.sel {
     background: var(--sel);
+  }
+  .alt:not(.sel):not(:hover) {
+    background: color-mix(in srgb, var(--text) 3.5%, transparent);
+  }
+  :global(.multi) .inactive.dim .spacer {
+    opacity: 0.6;
+  }
+  button.group {
+    width: 100%;
+    text-align: left;
+    cursor: pointer;
+  }
+  .group .chev {
+    display: flex;
+    transform: rotate(90deg);
+    transition: transform 0.12s;
+  }
+  .group.closed .chev {
+    transform: none;
+  }
+  .indent {
+    flex: none;
+  }
+  .twisty {
+    width: 16px;
+    height: 16px;
+    flex: none;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 4px;
+    color: var(--text3);
+    transition: transform 0.12s;
+  }
+  button.twisty:hover {
+    background: var(--bg3);
+    color: var(--text);
+  }
+  .twisty.open {
+    transform: rotate(90deg);
+  }
+  .tile.lt {
+    flex-direction: row;
+    align-items: center;
+    gap: 8px;
+    padding: 0 8px;
+    height: calc(var(--tileh) - 2px);
+    border-radius: var(--radius);
+  }
+  .lname {
+    flex: 1;
+    min-width: 0;
+    line-height: var(--tileh);
+  }
+  .pick {
+    margin: 0;
+    flex: none;
+    accent-color: var(--accent);
   }
   .inactive .item.sel,
   .inactive .tile.sel {

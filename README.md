@@ -28,14 +28,20 @@ A fast, keyboard-first file manager for Windows, built with Tauri 2 (Rust) and S
 
 ## Features
 
-- **Tabs and panes:** tabs, up to 4 panes (1, 2, 3 side by side, or 2×2; F3 or Ctrl+Alt+1…4), and the last session restored on start
+- **Tabs and panes:** tabs (duplicate, close others / left / right / all, move with Ctrl+Shift+PageUp/Down), up to 4 panes: split right (Ctrl+Shift+S) or down (Ctrl+S), drag the dividers, make them even, or pick a preset (F3, Ctrl+Alt+1…4). Ctrl+Alt+arrows move between panes. The last session is restored on start.
+- **Layouts:** save the panes, tabs, sidebar and preview as a named layout and load it later (palette → Layouts…)
+- **New window** (Ctrl+N) at the current folder
 - **Flash jump** (Ctrl+J): every item on screen gets a letter label; type it to jump there (Shift+label also opens it)
 - **Folder tree** in the sidebar that follows the current folder (click the Folders heading to hide it)
 - **Filtering and search:** type anywhere to filter the current folder. Press Enter to search subfolders instead. Wildcards work (`*.pdf`).
 - **Command palette:** Ctrl+P opens commands, bookmarks, drives and recent folders. Type a path into it to go there.
-- **Views:** details view with sortable, resizable columns, and a thumbnail grid. Group by type or date. Long names are shortened in the middle so the end and extension stay visible.
+- **Views:** details, tree (→ / ← open and close folders in place), list (compact columns), and thumbnails with medium / large / XL presets (Ctrl+Shift+1…6). Group by type, name, size, date modified or created, and fold groups. Folders first, files first or mixed. Long names are shortened in the middle so the end and extension stay visible.
+- **Per-folder views:** *Remember view for this folder* saves sort, view and grouping for a folder, or for it and its subfolders
+- **Type filter** (Alt+T) shows or hides each file type in the folder; **folder dropdown** (Alt+↓, or the arrows in the path bar) lists subfolders
+- **Zoom:** Ctrl+wheel makes icons, rows and thumbnails bigger or smaller, remembered per folder like FilePilot. Detail rows never shrink below the Khmer-safe height.
 - **Icons:** Windows' own file icons (including each program's icon), or Folio's built-in icons
-- **Preview pane** (Alt+P or Space): images, video, audio, PDF and text (including UTF-16 files), plus file info
+- **Preview pane** (Alt+P or Space): images (click for actual size), video, audio, PDF and text (including UTF-16 files) with line filter, line numbers, word wrap and text size, plus file info
+- **Recycle Bin** in the sidebar: see where each item came from and when it was deleted, restore it (never over an existing file), delete it permanently or empty the bin. Drop files on it to recycle them.
 - **File operations:**
   - Copy, cut, paste and move run in the background with progress and a Cancel button.
   - When names collide you choose Replace, Skip or Keep both.
@@ -46,7 +52,11 @@ A fast, keyboard-first file manager for Windows, built with Tauri 2 (Rust) and S
 - **Renaming:** inline rename (F2). With several items selected, F2 opens bulk rename with find/replace, regex, numbering templates and a live preview.
 - **Drag and drop:** between folders, panes, tabs, breadcrumbs and bookmarks. Dropping on the same drive moves, otherwise it copies (Ctrl forces a copy). Files dropped in from Explorer are copied.
 - **Sidebar:** places, bookmarks (Ctrl+D, drag to reorder) and drives with free-space bars
-- **Folder sizes** (Ctrl+Shift+S), and an optional setting to calculate them automatically
+- **Folder sizes** (Alt+R), and an optional setting to calculate them automatically
+- **Paste as shortcut** makes .lnk shortcuts to the copied items
+- **Quick commands** (Ctrl+Shift+Q): star commands in the palette (Ctrl+D) to keep them one key away
+- **Keyboard extras:** optional Vim keys (j k h l, gg, G, y, p, i, /), Ctrl+Space toggles the item under the cursor, Ctrl+↑/↓ move the cursor without selecting, Tab / Shift+Tab while renaming go to the next / previous file
+- **Display options:** row spacing, alternating row colors, dim inactive panes, checkboxes, hide extensions, hide files or folders, fit columns (Ctrl+=), full screen (F11)
 - **Auto-refresh:** open folders update when files change outside the app
 - **Other actions:** open terminal here (Ctrl+`), Show in File Explorer, Open with…, Properties (Alt+Enter)
 - **Appearance:** dark, light, system, Midnight, Slate and Sepia themes, any accent color, adjustable text size
@@ -62,6 +72,8 @@ A fast, keyboard-first file manager for Windows, built with Tauri 2 (Rust) and S
 | F3, Ctrl+Alt+1…4 | Toggle dual pane, pane layout |
 | Tab / Shift+Tab | Next / previous pane |
 | Ctrl+J | Flash jump |
+| Ctrl+wheel, Ctrl+Alt+= / - / 0 | Zoom items in this folder (remembered per folder) |
+| Ctrl+Shift+= / Ctrl+- / Ctrl+0 | Text size (whole UI) |
 | Ctrl+L | Edit path |
 | Ctrl+F / Ctrl+Shift+F | Filter / search subfolders |
 | Enter, Ctrl+Enter | Open, open folder in new tab |
@@ -76,6 +88,16 @@ A fast, keyboard-first file manager for Windows, built with Tauri 2 (Rust) and S
 | Shift+F10 | Windows Explorer menu |
 | Ctrl+H, Ctrl+B, Alt+P | Hidden files, sidebar, preview |
 | Ctrl+1 / Ctrl+2 | Details / thumbnails |
+| Ctrl+Shift+1…6 | Details, tree, list, medium / large / XL icons |
+| Ctrl+Shift+S / Ctrl+S | Split pane right / down |
+| Ctrl+Alt+arrows | Go to the pane in that direction |
+| Ctrl+N | New window |
+| Alt+T / Alt+↓ | File type filter / subfolder dropdown |
+| Alt+R | Calculate folder sizes |
+| Ctrl+Shift+Q | Quick commands |
+| Ctrl+Space | Select / deselect the item under the cursor |
+| Ctrl+= | Fit columns |
+| F11 | Full screen |
 | Ctrl+Shift+L | ខ្មែរ / English |
 | Ctrl+, | Settings |
 
@@ -87,7 +109,8 @@ A fast, keyboard-first file manager for Windows, built with Tauri 2 (Rust) and S
   - `jobs.rs`: copy, move and delete jobs
   - `watch.rs`: folder change watcher
   - `archive.rs`: zip compress / extract jobs
-  - `shell.rs`: Windows Explorer context menu and file icons
+  - `shell.rs`: Windows Explorer context menu, file icons and shortcuts
+  - `recycle.rs`: Recycle Bin list / restore / delete
   - `util.rs`: Khmer-aware matching
 - `src/lib/`: front end
   - `store.svelte.ts`: state and actions

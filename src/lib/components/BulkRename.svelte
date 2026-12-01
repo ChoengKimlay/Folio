@@ -6,6 +6,14 @@
   import { activeTab, app, refresh, toast } from '../store.svelte'
 
   const paths = app.bulkRename!
+  // dates for {date} / {mdate} / {cdate}, as YYYY-MM-DD (sorts well and is valid in file names)
+  const meta = new Map(activeTab().view.map((e) => [e.path, e]))
+  const ymd = (ms: number) => {
+    if (!ms) return ''
+    const d = new Date(ms)
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+  }
+  const today = ymd(Date.now())
   let find = $state('')
   let replace = $state('')
   let regex = $state(false)
@@ -38,6 +46,9 @@
         .replaceAll('{name}', s)
         .replace(/\{n(?::(\d+))?\}/g, (_, w) => String(startAt + i).padStart(Number(w ?? 0), '0'))
         .replaceAll('{ext}', ext)
+        .replaceAll('{date}', today)
+        .replaceAll('{mdate}', ymd(meta.get(p)?.modified ?? 0))
+        .replaceAll('{cdate}', ymd(meta.get(p)?.created ?? 0))
       if (!template.includes('{ext}') && ext) name += '.' + ext
       if (letterCase === 'lower') name = name.toLowerCase()
       else if (letterCase === 'upper') name = name.toUpperCase()

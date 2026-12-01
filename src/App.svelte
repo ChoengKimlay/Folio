@@ -6,7 +6,8 @@
   import { t } from './lib/i18n.svelte'
   import { DRIVES } from './lib/paths'
   import {
-    activeTab, app, dropOn, goBack, goForward, init, settings, panes, updateTitle,
+    activeTab, app, dropOn, goBack, goForward, init, settings, panes, updateTitle, zoomOf, setZoom, viewOf, setView,
+    isLeaf, type Split,
   } from './lib/store.svelte'
   import Pane from './lib/components/Pane.svelte'
   import Sidebar from './lib/components/Sidebar.svelte'
@@ -55,6 +56,25 @@
     if (!d) return
     app.drag = null
     if (d.target) dropOn(d.target, d.paths, e.ctrlKey, e.shiftKey)
+  }
+
+  // Drag a divider between two panes of a split
+  function gutterDown(e: PointerEvent, s: Exclude<Split, { pane: number }>, i: number) {
+    e.preventDefault()
+    const box = (e.currentTarget as HTMLElement).parentElement!.getBoundingClientRect()
+    const total = s.sizes.reduce((a, b) => a + b, 0)
+    const span = s.dir === 'row' ? box.width : box.height
+    const start = s.dir === 'row' ? e.clientX : e.clientY
+    const [a0, b0] = [s.sizes[i], s.sizes[i + 1]]
+    const min = total * 0.08
+    const mv = (ev: PointerEvent) => {
+      const d = (((s.dir === 'row' ? ev.clientX : ev.clientY) - start) / span) * total
+      const a = Math.max(min, Math.min(a0 + b0 - min, a0 + d))
+      s.sizes[i] = a
+      s.sizes[i + 1] = a0 + b0 - a
+    }
+    window.addEventListener('pointermove', mv)
+    window.addEventListener('pointerup', () => window.removeEventListener('pointermove', mv), { once: true })
   }
 
   onMount(() => {
@@ -113,10 +133,8 @@
   <div class="main">
     {#if settings.sidebar}<Sidebar />{/if}
     {#if ready}
-      <div class="panes" class:multi={settings.paneCount > 1} data-n={settings.paneCount}>
-        {#each panes.slice(0, settings.paneCount) as p, i (p)}
-          {#if p.tabs.length}<Pane paneIdx={i} />{/if}
-        {/each}
+      <div class="panes" class:multi={settings.paneCount > 1}>
+        {#if settings.split}{@render node(settings.split)}{/if}
       </div>
       {#if settings.preview}<PreviewPanel />{/if}
     {/if}
@@ -130,19 +148,41 @@
     {#if tab?.space}
       <span class="dim">· {t('free', { x: formatSize(tab.space.free), y: formatSize(tab.space.total) })}</span>
     {/if}
+    {#if tab?.remembered}
+      <span class="dim" title={t('folderView')}>· {t('folderViewSaved')}</span>
+    {/if}
+    {#if tab && zoomOf(tab.path) !== 1}
+      <button class="zoom" onclick={() => setZoom(tab.path, 1)} title={t('zoomReset')}>{t('zoom')} {Math.round(zoomOf(tab.path) * 100)}%</button>
+    {/if}
     <span class="hint ellipsis">{t('typeToFilterHint')}</span>
     <div class="toggles">
       <button class="icon-btn" class:on={settings.sidebar} onclick={() => (settings.sidebar = !settings.sidebar)} title="{t('toggleSidebar')} (Ctrl+B)"><Glyph name="sidebar" size={15} /></button>
       <button class="icon-btn" class:on={settings.paneCount > 1} onclick={() => runCommand('toggleDual')} title="{t('toggleDual')} (F3)"><Glyph name="split" size={15} /></button>
       <button class="icon-btn" class:on={settings.preview} onclick={() => (settings.preview = !settings.preview)} title="{t('togglePreview')} (Alt+P)"><Glyph name="preview" size={15} /></button>
-      <button class="icon-btn" class:on={settings.view === 'details'} onclick={() => (settings.view = 'details')} title="{t('viewDetails')} (Ctrl+1)"><Glyph name="list" size={15} /></button>
-      <button class="icon-btn" class:on={settings.view === 'grid'} onclick={() => (settings.view = 'grid')} title="{t('viewGrid')} (Ctrl+2)"><Glyph name="grid" size={15} /></button>
+      <button class="icon-btn" class:on={!!tab && viewOf(tab) === 'details'} onclick={() => setView(activeTab(), 'details')} title="{t('viewDetails')} (Ctrl+1)"><Glyph name="list" size={15} /></button>
+      <button class="icon-btn" class:on={!!tab && viewOf(tab) === 'grid'} onclick={() => setView(activeTab(), 'grid')} title="{t('viewGrid')} (Ctrl+2)"><Glyph name="grid" size={15} /></button>
       <button class="icon-btn" class:on={settings.showHidden} onclick={() => (settings.showHidden = !settings.showHidden)} title="{t('toggleHidden')} (Ctrl+H)"><Glyph name="eye" size={15} /></button>
       <button class="lang" onclick={() => { settings.lang = settings.lang === 'en' ? 'km' : 'en'; queueMicrotask(updateTitle) }} title={t('switchLang')}>{settings.lang === 'en' ? 'ខ្មែរ' : 'EN'}</button>
       <button class="icon-btn" onclick={() => (app.settingsOpen = true)} title="{t('settings')} (Ctrl+,)"><Glyph name="gear" size={15} /></button>
     </div>
   </footer>
 </div>
+
+{#snippet node(s: Split)}
+  {#if isLeaf(s)}
+    {#if panes[s.pane]?.tabs.length}<Pane paneIdx={s.pane} />{/if}
+  {:else}
+    <div class="split {s.dir}">
+      {#each s.kids as k, i}
+        <div class="cell" style="flex:{s.sizes[i]} 1 0">{@render node(k)}</div>
+        {#if i < s.kids.length - 1}
+          <!-- svelte-ignore a11y_no_static_element_interactions -->
+          <div class="gutter" onpointerdown={(e) => gutterDown(e, s, i)}></div>
+        {/if}
+      {/each}
+    </div>
+  {/if}
+{/snippet}
 
 {#if app.palette}<CommandPalette />{/if}
 {#if app.menu}<ContextMenu />{/if}
@@ -165,23 +205,39 @@
     min-height: 0;
     display: flex;
   }
-  .panes {
+  .panes,
+  .split,
+  .cell {
     flex: 1;
     min-width: 0;
-    display: grid;
-    grid-template-columns: repeat(var(--cols, 1), minmax(0, 1fr));
-    grid-auto-rows: minmax(0, 1fr);
-    gap: 1px;
+    min-height: 0;
+    display: flex;
+  }
+  .split.col {
+    flex-direction: column;
+  }
+  .gutter {
+    flex: none;
     background: var(--border);
+    position: relative;
   }
-  .panes[data-n='2'] {
-    --cols: 2;
+  .row > .gutter {
+    width: 1px;
+    cursor: col-resize;
   }
-  .panes[data-n='3'] {
-    --cols: 3;
+  .col > .gutter {
+    height: 1px;
+    cursor: row-resize;
   }
-  .panes[data-n='4'] {
-    --cols: 2; /* 2 × 2 */
+  /* wider invisible grab area */
+  .gutter::after {
+    content: '';
+    position: absolute;
+    inset: -3px;
+    z-index: 3;
+  }
+  .gutter:hover {
+    background: var(--accent);
   }
   .status {
     flex: none;
@@ -213,6 +269,14 @@
   .toggles .icon-btn {
     width: 26px;
     height: 24px;
+  }
+  .zoom {
+    padding: 0 6px;
+    border-radius: var(--radius);
+    color: var(--accent);
+  }
+  .zoom:hover {
+    background: var(--hover);
   }
   .lang {
     padding: 0 8px;

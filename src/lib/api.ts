@@ -11,7 +11,10 @@ export type Entry = {
   modified: number
   created: number
   ext: string
+  /** Recycle Bin items: the folder the item was deleted from */
+  origin?: string
 }
+export type BinItem = { id: string; name: string; originalParent: string; deletedMs: number; size: number; isDir: boolean }
 export type Drive = { path: string; label: string; total: number; free: number }
 export type Place = { key: string; path: string }
 export type Preview = { binary: boolean; text: string; truncated: boolean; size: number }
@@ -69,6 +72,12 @@ export const api = {
     invoke<void>('shell_menu', { paths, x, y, extended }),
   /** Keys are ".ext" or a full path; values are PNG data URLs. Windows only. */
   fileIcons: (keys: string[]) => invoke<Record<string, string>>('file_icons', { keys }),
+  /** Make "<name> - Shortcut.lnk" files in `dir`. Windows only. */
+  createShortcuts: (targets: string[], dir: string) => invoke<string[]>('create_shortcuts', { targets, dir }),
+  binList: () => invoke<BinItem[]>('bin_list'),
+  /** Returns one message per item that couldn't be restored */
+  binRestore: (ids: string[]) => invoke<string[]>('bin_restore', { ids }),
+  binPurge: (ids: string[]) => invoke<void>('bin_purge', { ids }),
 }
 
 export const fileSrc = (path: string) => convertFileSrc(path)

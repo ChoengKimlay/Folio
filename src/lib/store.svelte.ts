@@ -1,7 +1,7 @@
 import { listen } from '@tauri-apps/api/event'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { api, type ConflictPolicy, type Drive, type Entry, type JobDone, type JobProgress, type Place, type DirSize } from './api'
-import { DRIVES, basename, driveOf, isInside, join, parent, samePath } from './paths'
+import { DRIVES, TRASH, basename, driveOf, isInside, join, parent, samePath } from './paths'
 import { collator, kindOf, makeMatcher, type Kind } from './format'
 import { i18n, t, type Key, type Lang } from './i18n.svelte'
 import type { GlyphName } from './components/Glyph.svelte'
@@ -26,12 +26,28 @@ function loadArr<T>(key: string): T[] {
 }
 
 export type SortKey = 'name' | 'size' | 'modified' | 'created' | 'type' | 'location'
-export type ViewMode = 'details' | 'grid'
-export type GroupBy = 'none' | 'type' | 'date'
+export type ViewMode = 'details' | 'grid' | 'list' | 'tree'
+export type GroupBy = 'none' | 'type' | 'date' | 'name' | 'size' | 'created'
 export type Theme = 'dark' | 'light' | 'system' | 'midnight' | 'slate' | 'sepia'
 export const THEMES: Theme[] = ['dark', 'light', 'system', 'midnight', 'slate', 'sepia']
 const LIGHT_THEMES = new Set<Theme>(['light', 'sepia'])
 export const MAX_PANES = 4
+
+/** Pane layout as a split tree (FilePilot's split right / split bottom). Leaves are panes 0..n-1. */
+export type Split = { pane: number } | { dir: 'row' | 'col'; kids: Split[]; sizes: number[] }
+export const isLeaf = (s: Split): s is { pane: number } => 'pane' in s
+
+/** The classic layouts: 1, 2 or 3 side by side, 4 = 2×2 */
+export function presetSplit(n: number): Split {
+  if (n <= 1) return { pane: 0 }
+  if (n === 4) {
+    const row = (a: number): Split => ({ dir: 'row', kids: [{ pane: a }, { pane: a + 1 }], sizes: [1, 1] })
+    return { dir: 'col', kids: [row(0), row(2)], sizes: [1, 1] }
+  }
+  return { dir: 'row', kids: Array.from({ length: n }, (_, i) => ({ pane: i })), sizes: Array(n).fill(1) }
+}
+
+const leavesOf = (s: Split): number[] => (isLeaf(s) ? [s.pane] : s.kids.flatMap(leavesOf))
 
 const defaultSettings = {
   lang: 'en' as Lang,
@@ -39,9 +55,23 @@ const defaultSettings = {
   accent: '', // '' = the theme's own accent
   showHidden: false,
   paneCount: 1,
+  split: null as Split | null,
   groupBy: 'none' as GroupBy,
   tree: true,
   nativeIcons: true,
+  vimKeys: false,
+  rowSpacing: 0, // extra row height steps; rows never get shorter than the Khmer-safe default
+  altRows: false,
+  dimInactive: true,
+  showExt: true,
+  showFiles: true,
+  showFolders: true,
+  checkboxes: false,
+  previewLines: false,
+  previewWrap: true,
+  previewFont: 1, // text size in the preview pane, as a factor
+  /** Command ids pinned to Quick commands (Ctrl+Shift+Q) */
+  pinned: [] as string[],
   /** Shortcut overrides by command id; a command missing here uses its default keys. */
   keys: {} as Record<string, string[]>,
   preview: false,
@@ -50,7 +80,7 @@ const defaultSettings = {
   askTrash: false,
   autoSizes: false,
   fontSize: 13,
-  foldersFirst: true,
+  dirOrder: 'first' as 'first' | 'last' | 'mixed', // folders first, files first, or mixed
   sidebarWidth: 220,
   previewWidth: 340,
   cols: { modified: 150, type: 120, size: 90, location: 260 },
@@ -58,26 +88,64 @@ const defaultSettings = {
 export type Settings = typeof defaultSettings
 
 function loadSettings(): Settings {
-  const s = load('folio.settings', defaultSettings) as Settings & { dual?: boolean }
+  const s = load('folio.settings', defaultSettings) as Settings & { dual?: boolean; foldersFirst?: boolean }
+  if (s.foldersFirst === false && s.dirOrder === 'first') s.dirOrder = 'mixed' // older "folders first" checkbox
+  delete s.foldersFirst
   if (s.dual && s.paneCount < 2) s.paneCount = 2 // settings saved before multi-pane layouts
   delete s.dual
   if (!THEMES.includes(s.theme)) s.theme = 'dark'
   s.paneCount = Math.max(1, Math.min(MAX_PANES, s.paneCount))
+  // the split tree must hold exactly panes 0..n-1
+  const leaves = s.split ? leavesOf(s.split).sort((a, b) => a - b) : []
+  if (leaves.length !== s.paneCount || leaves.some((p, i) => p !== i)) s.split = presetSplit(s.paneCount)
   return s
 }
 
 export const settings: Settings = $state(loadSettings())
 export const bookmarks: { name: string; path: string }[] = $state(loadArr('folio.bookmarks'))
 export const recent: string[] = $state(loadArr('folio.recent'))
+/** A folder's remembered view (FilePilot's "folder view"); `sub` = also for its subfolders */
+export type FolderView = { sortKey: SortKey; sortDir: 1 | -1; view: ViewMode; groupBy: GroupBy; sub: boolean }
+export const folderViews: Record<string, FolderView> = $state(load('folio.views', {} as Record<string, FolderView>))
+
+export type Layout = {
+  name: string
+  paneCount: number
+  activePane: number
+  panes: { active: number; tabs: string[] }[]
+  sidebar: boolean
+  preview: boolean
+  sidebarWidth: number
+  previewWidth: number
+  split?: Split | null
+}
+/** Saved window layouts (FilePilot's Layouts): panes, tabs, sidebar and preview */
+export const layouts: Layout[] = $state(loadArr('folio.layouts'))
+/** Folder visits for ranking recents (frecency): lowercased path -> count and last visit */
+export const visits: Record<string, { n: number; t: number }> = $state(load('folio.visits', {} as Record<string, { n: number; t: number }>))
+/** Content zoom per folder (like FilePilot): lowercased path -> scale. Missing = 1. */
+export const zooms: Record<string, number> = $state(load('folio.zoom', {} as Record<string, number>))
+
+/** Extra windows (Ctrl+N) open with ?path=…; they never save settings or the session over the main window's. */
+export const SECONDARY = new URLSearchParams(location.search).has('path')
+const persist = (key: string, value: unknown) => {
+  const json = JSON.stringify(value) // read everything so the effect tracks it
+  if (!SECONDARY) localStorage.setItem(key, json)
+}
 
 $effect.root(() => {
   $effect(() => {
-    localStorage.setItem('folio.settings', JSON.stringify(settings))
+    persist('folio.settings', settings)
     i18n.lang = settings.lang
     document.documentElement.lang = settings.lang
   })
+  // bookmarks are shared by every window
   $effect(() => localStorage.setItem('folio.bookmarks', JSON.stringify(bookmarks)))
-  $effect(() => localStorage.setItem('folio.recent', JSON.stringify(recent)))
+  $effect(() => persist('folio.recent', recent))
+  $effect(() => persist('folio.zoom', zooms))
+  $effect(() => persist('folio.visits', visits))
+  $effect(() => persist('folio.layouts', layouts))
+  $effect(() => persist('folio.views', folderViews))
   $effect(() => {
     const root = document.documentElement
     const th = settings.theme === 'system' ? (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light') : settings.theme
@@ -98,6 +166,9 @@ $effect.root(() => {
 
 let uidN = 0
 const uid = () => `tab${++uidN}-${Date.now().toString(36)}`
+
+/** Key for the file type filter: the extension, or "/" for folders. */
+export const typeKey = (e: Entry) => (e.isDir ? '/' : e.ext)
 
 export class Tab {
   id = uid()
@@ -124,41 +195,76 @@ export class Tab {
   dirSizes: Map<string, number> = $state.raw(new Map())
   space: { free: number; total: number } | null = $state(null)
   renaming: string | null = $state(null)
+  /** Per-tab view / grouping (set when the folder has a remembered view); null = the global setting */
+  viewMode: ViewMode | null = $state(null)
+  groupOverride: GroupBy | null = $state(null)
+  /** Key of the folderViews entry this tab follows, if any */
+  remembered: string | null = $state(null)
+  /** Tree view: expanded folder -> its children */
+  treeOpen: Map<string, Entry[]> = $state.raw(new Map())
+  /** File types hidden with the type filter (Alt+T): extension, or "/" for folders */
+  hiddenTypes: Set<string> = $state.raw(new Set())
+  /** Group labels folded away in this tab (Group by) */
+  collapsed: Set<string> = $state.raw(new Set())
   scrollTop = 0
   scrollToFocus = $state(0)
   navSeq = 0
 
-  title = $derived(this.path === DRIVES ? t('thisPC') : basename(this.path))
+  title = $derived(this.path === DRIVES ? t('thisPC') : this.path === TRASH ? t('recycleBin') : basename(this.path))
 
-  view: Entry[] = $derived.by(() => {
+  /** Every visible entry in display order, including those in collapsed groups */
+  sorted: Entry[] = $derived.by(() => {
     const src = this.searchActive ? this.searchResults : this.entries
     const m = makeMatcher(this.searchActive ? '' : this.filter)
     const show = settings.showHidden
-    const list = src.filter((e) => (show || !e.hidden) && (!m || m(e.name)))
+    const files = settings.showFiles
+    const dirs = settings.showFolders
+    const hiddenTypes = this.hiddenTypes
+    const keep = (e: Entry) => (show || !e.hidden) && (e.isDir ? dirs : files) && !hiddenTypes.has(typeKey(e))
     const k = this.sortKey
     const d = this.sortDir
     const sizes = this.dirSizes
-    const ff = settings.foldersFirst
+    const order = settings.dirOrder
     const sz = (e: Entry) => (e.isDir ? (sizes.get(e.path) ?? -1) : e.size)
-    const group = this.path === DRIVES ? null : groupFn(settings.groupBy)
-    list.sort((a, b) => {
-      if (group) {
-        const g = group(a).rank - group(b).rank
-        if (g) return g
+    const tree = viewOf(this) === 'tree' && !this.searchActive
+    const group = this.path === DRIVES || tree ? null : groupFn(groupOf(this))
+    const arrange = (items: Entry[]) =>
+      items.filter(keep).sort((a, b) => {
+        if (group) {
+          const g = group(a).rank - group(b).rank
+          if (g) return g
+        }
+        if (order !== 'mixed' && a.isDir !== b.isDir) return (a.isDir ? -1 : 1) * (order === 'first' ? 1 : -1)
+        let r = 0
+        switch (k) {
+          case 'size': r = sz(a) - sz(b); break
+          case 'modified': r = a.modified - b.modified; break
+          case 'created': r = a.created - b.created; break
+          case 'type': r = collator.compare(a.ext, b.ext); break
+          case 'location': r = collator.compare(a.origin ?? a.path, b.origin ?? b.path); break
+        }
+        if (r === 0) r = collator.compare(a.name, b.name)
+        return r * d
+      })
+    const list = arrange(src.filter((e) => !m || m(e.name)))
+    if (!tree || !this.treeOpen.size) return list
+    // Tree view: expanded folders' children follow them, sorted the same way
+    const out: Entry[] = []
+    const walk = (items: Entry[]) => {
+      for (const e of items) {
+        out.push(e)
+        const kids = this.treeOpen.get(e.path)
+        if (kids) walk(arrange(kids))
       }
-      if (ff && a.isDir !== b.isDir) return a.isDir ? -1 : 1
-      let r = 0
-      switch (k) {
-        case 'size': r = sz(a) - sz(b); break
-        case 'modified': r = a.modified - b.modified; break
-        case 'created': r = a.created - b.created; break
-        case 'type': r = collator.compare(a.ext, b.ext); break
-        case 'location': r = collator.compare(a.path, b.path); break
-      }
-      if (r === 0) r = collator.compare(a.name, b.name)
-      return r * d
-    })
-    return list
+    }
+    walk(list)
+    return out
+  })
+
+  /** What keyboard navigation and actions see: `sorted` minus collapsed groups */
+  view: Entry[] = $derived.by(() => {
+    const group = this.collapsed.size && this.path !== DRIVES ? groupFn(groupOf(this)) : null
+    return group ? this.sorted.filter((e) => !this.collapsed.has(group(e).label)) : this.sorted
   })
 }
 
@@ -186,7 +292,18 @@ export const app = $state({
 })
 
 export type MenuItem =
-  | { label: string; hint?: string; icon?: GlyphName; run?: () => void; danger?: boolean; checked?: boolean; items?: MenuItem[] }
+  | {
+      label: string
+      hint?: string
+      icon?: GlyphName
+      run?: () => void
+      danger?: boolean
+      /** a function keeps the check mark live while the menu stays open */
+      checked?: boolean | (() => boolean)
+      /** don't close the menu when chosen (toggles) */
+      keep?: boolean
+      items?: MenuItem[]
+    }
   | 'sep'
 
 export const sys = $state({ drives: [] as Drive[], places: [] as Place[] })
@@ -208,6 +325,7 @@ export const ui = {
   editAddress: panes.map(() => () => {}) as (() => void)[],
   /** Entries currently on screen in each pane (for flash jump) */
   visible: panes.map(() => () => [] as Entry[]) as (() => Entry[])[],
+  fitColumns: panes.map(() => () => {}) as (() => void)[],
 }
 
 // ------------------------------------------------------------------ toasts & dialogs
@@ -269,6 +387,8 @@ export async function navigate(tab: Tab, path: string, opts: { push?: boolean; s
     if (path === DRIVES) {
       await loadDrives()
       entries = sys.drives.map(driveEntry)
+    } else if (path === TRASH) {
+      entries = await binEntries()
     } else {
       entries = await api.listDir(path)
     }
@@ -286,6 +406,12 @@ export async function navigate(tab: Tab, path: string, opts: { push?: boolean; s
     tab.canBack = tab.hIndex > 0
     tab.canFwd = tab.hIndex < tab.history.length - 1
     tab.dirSizes = new Map()
+    if (changed) {
+      tab.collapsed = new Set()
+      tab.hiddenTypes = new Set()
+      tab.treeOpen = new Map()
+      applyFolderView(tab, path)
+    }
     const sel = opts.select ?? null
     tab.selected = sel ? new Set([sel]) : new Set()
     tab.focus = sel ?? tab.view[0]?.path ?? null
@@ -293,7 +419,7 @@ export async function navigate(tab: Tab, path: string, opts: { push?: boolean; s
     tab.scrollTop = 0
     tab.scrollToFocus++
     tab.space = null
-    if (path !== DRIVES) {
+    if (path !== DRIVES && path !== TRASH) {
       addRecent(path)
       api.watch(tab.id, path).catch(() => {})
       api.diskSpace(path).then((s) => (tab.space = s)).catch(() => {})
@@ -316,10 +442,24 @@ export async function refresh(tab: Tab) {
   if (tab.searchActive) return
   const seq = ++tab.navSeq
   try {
-    const entries = tab.path === DRIVES ? (await loadDrives(), sys.drives.map(driveEntry)) : await api.listDir(tab.path)
+    const entries =
+      tab.path === DRIVES ? (await loadDrives(), sys.drives.map(driveEntry)) : tab.path === TRASH ? await binEntries() : await api.listDir(tab.path)
     if (seq !== tab.navSeq) return
     tab.entries = entries
-    const exists = new Set(entries.map((e) => e.path))
+    const all = [...entries]
+    if (tab.treeOpen.size) {
+      const open = new Map<string, Entry[]>()
+      for (const dir of tab.treeOpen.keys()) {
+        const kids = await api.listDir(dir).catch(() => null)
+        if (kids) {
+          open.set(dir, kids)
+          all.push(...kids)
+        }
+      }
+      if (seq !== tab.navSeq) return
+      tab.treeOpen = open
+    }
+    const exists = new Set(all.map((e) => e.path))
     tab.selected = new Set([...tab.selected].filter((p) => exists.has(p)))
     if (tab.focus && !exists.has(tab.focus)) tab.focus = tab.selected.values().next().value ?? null
   } catch (e) {
@@ -373,6 +513,7 @@ export async function goToInput(tab: Tab, input: string) {
 }
 
 export function openEntry(tab: Tab, e: Entry, where: 'here' | 'tab' | 'other' = 'here') {
+  if (tab.path === TRASH) return // restore first
   if (!e.isDir) {
     api.open(e.path).catch((err) => toast(errText(err), 'error'))
     return
@@ -393,9 +534,114 @@ export function setPaneCount(n: number) {
   const from = activeTab()?.path ?? DRIVES
   for (let i = 0; i < n; i++) if (!panes[i].tabs.length) addTab(i, from)
   settings.paneCount = n
+  settings.split = presetSplit(n)
   if (app.activePane >= n) app.activePane = 0
   saveSession()
   updateTitle()
+}
+
+/** Give pane i a single fresh tab at `path`. */
+function resetPane(i: number, path: string) {
+  for (const tab of panes[i].tabs) api.unwatch(tab.id).catch(() => {})
+  panes[i].tabs.length = 0
+  addTab(i, path)
+}
+
+/** Split the active pane: 'row' puts the new pane to the right, 'col' below. */
+export function splitPane(dir: 'row' | 'col') {
+  const n = settings.paneCount
+  if (n >= MAX_PANES) {
+    toast(t('maxPanes', { n: MAX_PANES }))
+    return
+  }
+  const a = app.activePane
+  resetPane(n, activeTab()?.path ?? DRIVES)
+  const insert = (s: Split): Split => {
+    if (isLeaf(s)) return s.pane === a ? { dir, kids: [s, { pane: n }], sizes: [1, 1] } : s
+    const i = s.kids.findIndex((k) => isLeaf(k) && k.pane === a)
+    if (i >= 0 && s.dir === dir) {
+      const half = s.sizes[i] / 2
+      return { dir, kids: s.kids.toSpliced(i + 1, 0, { pane: n }), sizes: s.sizes.toSpliced(i, 1, half, half) }
+    }
+    return { ...s, kids: s.kids.map(insert) }
+  }
+  settings.split = insert($state.snapshot(settings.split) ?? presetSplit(n))
+  settings.paneCount = n + 1
+  app.activePane = n
+  saveSession()
+  updateTitle()
+}
+
+/** Close pane `idx`; panes after it move down one slot so the panes stay 0..n-1. */
+export function closePane(idx: number) {
+  const n = settings.paneCount
+  if (n <= 1) return
+  for (const tab of panes[idx].tabs) {
+    api.unwatch(tab.id).catch(() => {})
+    closedTabs.push(tab.path)
+  }
+  for (let j = idx; j < n - 1; j++) {
+    panes[j].tabs = [...panes[j + 1].tabs]
+    panes[j].active = panes[j + 1].active
+  }
+  panes[n - 1].tabs = []
+  const remove = (s: Split): Split | null => {
+    if (isLeaf(s)) return s.pane === idx ? null : { pane: s.pane > idx ? s.pane - 1 : s.pane }
+    const kids: Split[] = []
+    const sizes: number[] = []
+    s.kids.forEach((k, i) => {
+      const r = remove(k)
+      if (r) {
+        kids.push(r)
+        sizes.push(s.sizes[i])
+      }
+    })
+    return kids.length === 0 ? null : kids.length === 1 ? kids[0] : { dir: s.dir, kids, sizes }
+  }
+  settings.split = remove($state.snapshot(settings.split) ?? presetSplit(n)) ?? { pane: 0 }
+  settings.paneCount = n - 1
+  if (app.activePane === idx) app.activePane = Math.max(0, idx - 1)
+  else if (app.activePane > idx) app.activePane--
+  saveSession()
+  updateTitle()
+}
+
+/** Make every split even (FilePilot's "even all panels"). */
+export function evenPanes() {
+  const even = (s: Split) => {
+    if (isLeaf(s)) return
+    s.sizes = s.kids.map(() => 1)
+    s.kids.forEach(even)
+  }
+  if (settings.split) even(settings.split)
+}
+
+/** Move to the nearest pane in a direction, by on-screen position. */
+export function selectPaneDir(dir: 'left' | 'right' | 'up' | 'down') {
+  const rect = (i: number) => document.querySelector(`.pane[data-pane="${i}"]`)?.getBoundingClientRect()
+  const from = rect(app.activePane)
+  if (!from) return
+  const cx = from.left + from.width / 2
+  const cy = from.top + from.height / 2
+  let best = -1
+  let bestD = Infinity
+  for (let i = 0; i < settings.paneCount; i++) {
+    const r = rect(i)
+    if (!r || i === app.activePane) continue
+    const x = r.left + r.width / 2
+    const y = r.top + r.height / 2
+    const ok = dir === 'left' ? x < cx - 1 : dir === 'right' ? x > cx + 1 : dir === 'up' ? y < cy - 1 : y > cy + 1
+    const d = Math.hypot(x - cx, y - cy)
+    if (ok && d < bestD) {
+      best = i
+      bestD = d
+    }
+  }
+  if (best >= 0) {
+    app.activePane = best
+    ui.focusList[best]()
+    updateTitle()
+  }
 }
 
 export function paneOf(tab: Tab) {
@@ -426,6 +672,37 @@ export function closeTab(paneIdx: number, idx: number) {
   updateTitle()
 }
 
+/** Close the tabs of a pane for which `which(index)` is true; keeps at least one tab. */
+export function closeTabs(paneIdx: number, which: (i: number) => boolean) {
+  const pane = panes[paneIdx]
+  const keep = pane.tab
+  for (let i = pane.tabs.length - 1; i >= 0; i--) {
+    if (!which(i)) continue
+    const [tab] = pane.tabs.splice(i, 1)
+    api.unwatch(tab.id).catch(() => {})
+    closedTabs.push(tab.path)
+  }
+  if (!pane.tabs.length) addTab(paneIdx, sys.places.find((p) => p.key === 'home')?.path ?? DRIVES)
+  const i = pane.tabs.indexOf(keep)
+  pane.active = i >= 0 ? i : Math.min(pane.active, pane.tabs.length - 1)
+  saveSession()
+  updateTitle()
+}
+
+export function duplicateTab(paneIdx: number, idx: number) {
+  const src = panes[paneIdx].tabs[idx]
+  if (!src) return
+  const tab = addTab(paneIdx, src.path)
+  tab.sortKey = src.sortKey
+  tab.sortDir = src.sortDir
+}
+
+export function shiftTab(paneIdx: number, d: number) {
+  const pane = panes[paneIdx]
+  const to = pane.active + d
+  if (to >= 0 && to < pane.tabs.length) moveTab(paneIdx, pane.active, to)
+}
+
 export function reopenTab() {
   const p = closedTabs.pop()
   if (p) addTab(app.activePane, p)
@@ -450,10 +727,57 @@ function addRecent(path: string) {
   const i = recent.findIndex((p) => samePath(p, path))
   if (i >= 0) recent.splice(i, 1)
   recent.unshift(path)
-  if (recent.length > 40) recent.length = 40
+  const k = path.toLowerCase()
+  visits[k] = { n: (visits[k]?.n ?? 0) + 1, t: Date.now() }
+  for (const old of recent.splice(40)) delete visits[old.toLowerCase()]
+}
+
+/** Recent folders ranked like FilePilot: often *and* lately visited first (half-life one week). */
+export function rankedRecents() {
+  const now = Date.now()
+  const score = (p: string) => {
+    const v = visits[p.toLowerCase()]
+    return v ? v.n * Math.pow(0.5, (now - v.t) / (7 * DAY)) : 0
+  }
+  return [...recent].sort((a, b) => score(b) - score(a))
+}
+
+export function currentLayout(name: string): Layout {
+  return {
+    name,
+    paneCount: settings.paneCount,
+    activePane: app.activePane,
+    panes: panes.map((p) => ({ active: p.active, tabs: p.tabs.map((t) => t.path) })),
+    sidebar: settings.sidebar,
+    preview: settings.preview,
+    sidebarWidth: settings.sidebarWidth,
+    previewWidth: settings.previewWidth,
+    split: $state.snapshot(settings.split),
+  }
+}
+
+/** Replace every pane's tabs with the layout's. */
+export function applyLayout(l: Layout) {
+  panes.forEach((pane, i) => {
+    for (const tab of pane.tabs) api.unwatch(tab.id).catch(() => {})
+    pane.tabs.length = 0
+    const paths = l.panes[i]?.tabs ?? []
+    for (const p of paths) addTab(i, p, false)
+    pane.active = Math.min(l.panes[i]?.active ?? 0, Math.max(0, pane.tabs.length - 1))
+  })
+  settings.sidebar = l.sidebar
+  settings.preview = l.preview
+  settings.sidebarWidth = l.sidebarWidth
+  settings.previewWidth = l.previewWidth
+  setPaneCount(l.paneCount)
+  if (l.split && leavesOf(l.split).length === settings.paneCount) settings.split = l.split
+  app.activePane = Math.min(l.activePane, settings.paneCount - 1)
+  saveSession()
+  updateTitle()
 }
 
 function saveSession() {
+  if (SECONDARY) return
   const data = {
     activePane: app.activePane,
     panes: panes.map((p) => ({ active: p.active, tabs: p.tabs.map((t) => t.path) })),
@@ -525,21 +849,21 @@ export function stopSearch(tab: Tab) {
 
 export function calcSizes(tab: Tab) {
   const dirs = tab.entries.filter((e) => e.isDir && !e.isLink).map((e) => e.path)
-  if (dirs.length && tab.path !== DRIVES) api.dirSizesStart(dirs).catch(() => {})
+  if (dirs.length && tab.path !== DRIVES && tab.path !== TRASH) api.dirSizesStart(dirs).catch(() => {})
 }
 
 // ------------------------------------------------------------------ file operations
 
 export function copyToClipboard(tab: Tab, mode: 'copy' | 'cut') {
   const paths = targets(tab)
-  if (!paths.length) return
+  if (!paths.length || tab.path === TRASH) return
   clipboard.mode = mode
   clipboard.paths = paths
   toast(t(mode === 'copy' ? 'copied' : 'cutDone', { n: paths.length }))
 }
 
 export async function paste(tab: Tab) {
-  if (!clipboard.paths.length || tab.path === DRIVES || tab.searchActive) return
+  if (!clipboard.paths.length || tab.path === DRIVES || tab.path === TRASH || tab.searchActive) return
   const paths = [...clipboard.paths]
   const mode = clipboard.mode
   const ok = await transfer(mode === 'cut' ? 'move' : 'copy', paths, tab.path)
@@ -547,7 +871,7 @@ export async function paste(tab: Tab) {
 }
 
 export async function transfer(kind: 'copy' | 'move', paths: string[], dest: string) {
-  if (!paths.length || dest === DRIVES) return false
+  if (!paths.length || dest === DRIVES || dest === TRASH) return false
   if (kind === 'move' && paths.every((p) => samePath(parent(p) ?? '', dest))) return false
   if (paths.some((p) => isInside(dest, p))) {
     toast(t('error') + ': ' + basename(dest), 'error')
@@ -572,6 +896,11 @@ export async function transfer(kind: 'copy' | 'move', paths: string[], dest: str
 /** Drag & drop / external drop. Same drive = move, otherwise copy (like Explorer). Ctrl forces copy. */
 export function dropOn(dest: string, paths: string[], forceCopy: boolean, forceMove = false) {
   if (dest === DRIVES || !paths.length) return
+  if (dest === TRASH) {
+    // dropping on the Recycle Bin deletes (recoverably), like Explorer
+    api.startJob('trash', paths).catch((e) => toast(errText(e), 'error'))
+    return
+  }
   const move = forceMove || (!forceCopy && paths.every((p) => driveOf(p) === driveOf(dest)))
   transfer(move ? 'move' : 'copy', paths, dest)
 }
@@ -579,6 +908,7 @@ export function dropOn(dest: string, paths: string[], forceCopy: boolean, forceM
 export async function deleteItems(tab: Tab, permanent: boolean) {
   const paths = targets(tab)
   if (!paths.length || tab.path === DRIVES) return
+  if (tab.path === TRASH) return purgeItems(tab)
   if (permanent) {
     if (!(await confirmBox(t('confirmDelete', { n: paths.length }), true))) return
   } else if (settings.askTrash) {
@@ -597,7 +927,7 @@ export async function deleteItems(tab: Tab, permanent: boolean) {
 }
 
 export async function newFolder(tab: Tab) {
-  if (tab.path === DRIVES || tab.searchActive) return
+  if (tab.path === DRIVES || tab.path === TRASH || tab.searchActive) return
   try {
     const p = await api.createFolder(tab.path, t('defaultFolder'))
     await refresh(tab)
@@ -610,7 +940,7 @@ export async function newFolder(tab: Tab) {
 }
 
 export async function newFile(tab: Tab) {
-  if (tab.path === DRIVES || tab.searchActive) return
+  if (tab.path === DRIVES || tab.path === TRASH || tab.searchActive) return
   try {
     const p = await api.createFile(tab.path, t('defaultFile'))
     await refresh(tab)
@@ -623,7 +953,7 @@ export async function newFile(tab: Tab) {
 }
 
 export function startRename(tab: Tab) {
-  if (tab.path === DRIVES) return
+  if (tab.path === DRIVES || tab.path === TRASH) return
   const paths = targets(tab)
   if (paths.length > 1) app.bulkRename = paths
   else if (paths.length === 1) {
@@ -664,11 +994,209 @@ export async function copyText(text: string) {
   }
 }
 
+// ------------------------------------------------------------------ views
+
+export const viewOf = (tab: Tab): ViewMode => tab.viewMode ?? settings.view
+export const groupOf = (tab: Tab): GroupBy => tab.groupOverride ?? settings.groupBy
+
+/** The remembered view for `path`: its own, or the nearest ancestor's saved "with subfolders". */
+function findView(path: string): [string, FolderView] | null {
+  let p: string | null = path
+  for (let own = true; p && p !== DRIVES; own = false, p = parent(p)) {
+    const r = folderViews[p.toLowerCase()]
+    if (r && (own || r.sub)) return [p.toLowerCase(), r]
+  }
+  return null
+}
+
+function applyFolderView(tab: Tab, path: string) {
+  const hit = findView(path)
+  if (hit) {
+    const [k, r] = hit
+    tab.remembered = k
+    tab.sortKey = r.sortKey
+    tab.sortDir = r.sortDir
+    tab.viewMode = r.view
+    tab.groupOverride = r.groupBy
+  } else if (tab.remembered) {
+    // leaving a remembered folder: back to the defaults
+    tab.remembered = null
+    tab.viewMode = null
+    tab.groupOverride = null
+    tab.sortKey = 'name'
+    tab.sortDir = 1
+  }
+}
+
+/** Write the tab's current sort / view / grouping into its remembered folder view, if it has one. */
+export function rememberView(tab: Tab) {
+  const r = tab.remembered ? folderViews[tab.remembered] : null
+  if (r) Object.assign(r, { sortKey: tab.sortKey, sortDir: tab.sortDir, view: viewOf(tab), groupBy: groupOf(tab) })
+}
+
+export function setView(tab: Tab, v: ViewMode) {
+  if (tab.remembered) tab.viewMode = v
+  else {
+    settings.view = v
+    tab.viewMode = null
+  }
+  rememberView(tab)
+}
+
+export function setGroup(tab: Tab, g: GroupBy) {
+  if (tab.remembered) tab.groupOverride = g
+  else {
+    settings.groupBy = g
+    tab.groupOverride = null
+  }
+  tab.collapsed = new Set()
+  rememberView(tab)
+}
+
+export function setSort(tab: Tab, key: SortKey, dir: 1 | -1) {
+  tab.sortKey = key
+  tab.sortDir = dir
+  rememberView(tab)
+}
+
+/** FilePilot's "Cycle folder view": not saved -> this folder -> this folder and subfolders. */
+export function cycleFolderView(tab: Tab) {
+  if (tab.path === DRIVES) return
+  const k = tab.path.toLowerCase()
+  const r = folderViews[k]
+  if (!r) {
+    const v = viewOf(tab)
+    const g = groupOf(tab)
+    folderViews[k] = { sortKey: tab.sortKey, sortDir: tab.sortDir, view: v, groupBy: g, sub: false }
+    Object.assign(tab, { remembered: k, viewMode: v, groupOverride: g })
+    toast(t('folderViewThis'))
+  } else if (!r.sub) {
+    r.sub = true
+    toast(t('folderViewSub'))
+  } else {
+    delete folderViews[k]
+    Object.assign(tab, { remembered: null, viewMode: null, groupOverride: null })
+    toast(t('folderViewNone'))
+  }
+}
+
+/** Tree view: open or close a folder in place. Closing also closes everything inside it. */
+export async function toggleTree(tab: Tab, e: Entry, open?: boolean) {
+  if (!e.isDir) return
+  const isOpen = tab.treeOpen.has(e.path)
+  if (open ?? !isOpen) {
+    if (isOpen) return
+    const kids = await api.listDir(e.path).catch((err) => {
+      toast(errText(err), 'error')
+      return null
+    })
+    if (kids) tab.treeOpen = new Map(tab.treeOpen).set(e.path, kids)
+  } else {
+    const m = new Map(tab.treeOpen)
+    for (const k of m.keys()) if (isInside(k, e.path)) m.delete(k)
+    tab.treeOpen = m
+  }
+}
+
+/** Open every folder in view one level, or close them all. */
+export async function treeAll(tab: Tab, open: boolean) {
+  if (!open) tab.treeOpen = new Map()
+  else await Promise.all(tab.view.filter((e) => e.isDir && !tab.treeOpen.has(e.path)).map((d) => toggleTree(tab, d, true)))
+}
+
+// ------------------------------------------------------------------ recycle bin
+
+async function binEntries(): Promise<Entry[]> {
+  return (await api.binList()).map((b) => ({
+    name: b.name,
+    path: b.id,
+    isDir: b.isDir,
+    isLink: false,
+    hidden: false,
+    readonly: false,
+    size: b.size,
+    modified: b.deletedMs, // shown as "Date deleted"
+    created: 0,
+    ext: b.isDir ? '' : (b.name.includes('.') ? b.name.slice(b.name.lastIndexOf('.') + 1).toLowerCase() : ''),
+    origin: b.originalParent,
+  }))
+}
+
+/** Put the selected Recycle Bin items back where they came from (never over an existing file). */
+export async function restoreItems(tab: Tab) {
+  const sel = targetEntries(tab)
+  if (tab.path !== TRASH || !sel.length) return
+  try {
+    const errors = await api.binRestore(sel.map((e) => e.path))
+    if (errors.length) toast(errors.slice(0, 3).join('\n'), 'error')
+    else toast(t('restored', { n: sel.length }))
+  } catch (e) {
+    toast(errText(e), 'error')
+  }
+  refreshPath(TRASH)
+  for (const dir of new Set(sel.map((e) => e.origin ?? ''))) if (dir) refreshPath(dir)
+}
+
+/** Delete Recycle Bin items for good, after confirming. */
+export async function purgeItems(tab: Tab, all = false) {
+  const items = all ? tab.entries : targetEntries(tab)
+  if (tab.path !== TRASH || !items.length) return
+  const q = all ? t('confirmEmptyBin', { n: items.length }) : t('confirmDelete', { n: items.length })
+  if (!(await confirmBox(q, true))) return
+  try {
+    await api.binPurge(items.map((e) => e.path))
+  } catch (e) {
+    toast(errText(e), 'error')
+  }
+  refreshPath(TRASH)
+}
+
+/** Paste the clipboard's items as shortcuts (.lnk) into this folder. */
+export async function pasteShortcuts(tab: Tab) {
+  if (!clipboard.paths.length || tab.path === DRIVES || tab.path === TRASH || tab.searchActive) return
+  try {
+    const made = await api.createShortcuts([...clipboard.paths], tab.path)
+    await refresh(tab)
+    if (made.length) {
+      tab.selected = new Set(made)
+      tab.focus = made[0]
+      tab.scrollToFocus++
+    }
+  } catch (e) {
+    toast(errText(e), 'error')
+  }
+}
+
+// ------------------------------------------------------------------ zoom & text size
+
+export const ZOOM_MIN = 0.6
+export const ZOOM_MAX = 3
+export const FONT_MIN = 11
+export const FONT_MAX = 20
+const zoomKey = (path: string) => path.toLowerCase()
+
+/** Item size in this folder's listing: icons, rows, thumbnails. Remembered per folder. */
+export const zoomOf = (path: string) => zooms[zoomKey(path)] ?? 1
+
+export function setZoom(path: string, z: number) {
+  const k = zoomKey(path)
+  z = Math.round(Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, z)) * 100) / 100
+  delete zooms[k] // re-insert last, so the oldest entries are trimmed first
+  if (z !== 1) zooms[k] = z
+  const keys = Object.keys(zooms)
+  for (const old of keys.slice(0, Math.max(0, keys.length - 500))) delete zooms[old]
+}
+
+/** Whole-UI text size, like FilePilot's font size (Ctrl+Shift+= / Ctrl+- / Ctrl+0). */
+export function stepFont(d: number) {
+  settings.fontSize = d ? Math.min(FONT_MAX, Math.max(FONT_MIN, settings.fontSize + d)) : 13
+}
+
 // ------------------------------------------------------------------ grouping
 
 const KIND_ORDER: Kind[] = ['folder', 'doc', 'pdf', 'sheet', 'slide', 'text', 'image', 'video', 'audio', 'archive', 'code', 'exe', 'font', 'file']
 const DAY = 86_400_000
-export type Group = { rank: number; label: Key }
+export type Group = { rank: number; label: string }
 
 /** How entries are bucketed for "Group by"; null = no grouping. Lower rank comes first. */
 export function groupFn(by: GroupBy): ((e: Entry) => Group) | null {
@@ -676,10 +1204,26 @@ export function groupFn(by: GroupBy): ((e: Entry) => Group) | null {
     return (e) => {
       const k = kindOf(e)
       const r = KIND_ORDER.indexOf(k)
-      return { rank: r < 0 ? KIND_ORDER.length : r, label: ('kind_' + k) as Key }
+      return { rank: r < 0 ? KIND_ORDER.length : r, label: t(('kind_' + k) as Key) }
     }
   }
-  if (by === 'date') {
+  if (by === 'name') {
+    return (e) => {
+      const c = [...e.name.normalize('NFC')][0]?.toUpperCase() ?? ''
+      if (/\d/.test(c)) return { rank: 0, label: '0–9' }
+      if (!/\p{L}/u.test(c)) return { rank: 1, label: '#' }
+      return { rank: 2 + (c.codePointAt(0) ?? 0), label: c }
+    }
+  }
+  if (by === 'size') {
+    const steps: [number, Key][] = [[0, 'size_empty'], [16 << 10, 'size_tiny'], [1 << 20, 'size_small'], [128 << 20, 'size_medium'], [1 << 30, 'size_large']]
+    return (e) => {
+      if (e.isDir) return { rank: 0, label: t('kind_folder') }
+      const i = steps.findIndex(([max]) => e.size <= max)
+      return i < 0 ? { rank: steps.length + 1, label: t('size_huge') } : { rank: i + 1, label: t(steps[i][1]) }
+    }
+  }
+  if (by === 'date' || by === 'created') {
     const now = new Date()
     const today = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()
     const buckets: [number, Key][] = [
@@ -689,10 +1233,12 @@ export function groupFn(by: GroupBy): ((e: Entry) => Group) | null {
       [today - 29 * DAY, 'date_month'],
       [new Date(now.getFullYear(), 0, 1).getTime(), 'date_year'],
     ]
+    const field = by === 'date' ? 'modified' : 'created'
     return (e) => {
-      if (!e.modified) return { rank: buckets.length + 1, label: 'date_none' }
-      const i = buckets.findIndex(([from]) => e.modified >= from)
-      return i < 0 ? { rank: buckets.length, label: 'date_older' } : { rank: i, label: buckets[i][1] }
+      const when = e[field]
+      if (!when) return { rank: buckets.length + 1, label: t('date_none') }
+      const i = buckets.findIndex(([from]) => when >= from)
+      return i < 0 ? { rank: buckets.length, label: t('date_older') } : { rank: i, label: t(buckets[i][1]) }
     }
   }
   return null
@@ -765,10 +1311,11 @@ function archiveJob(kind: 'compress' | 'extract', paths: string[]) {
 }
 
 export function compressItems(tab: Tab) {
-  if (tab.path !== DRIVES) archiveJob('compress', targets(tab))
+  if (tab.path !== DRIVES && tab.path !== TRASH) archiveJob('compress', targets(tab))
 }
 
 export function extractItems(tab: Tab) {
+  if (tab.path === TRASH) return
   archiveJob('extract', targetEntries(tab).filter((e) => e.ext === 'zip').map((e) => e.path))
 }
 
@@ -777,12 +1324,51 @@ export function extractItems(tab: Tab) {
 const refreshTimers = new Map<string, number>()
 let pendingSizes: DirSize[] = []
 
+// Settings that follow the main window live in extra windows (layout and pane settings stay per window)
+const SYNCED = [
+  'lang', 'theme', 'accent', 'fontSize', 'showHidden', 'keys', 'nativeIcons', 'showExt', 'altRows', 'rowSpacing',
+  'dirOrder', 'vimKeys', 'pinned', 'checkboxes', 'dimInactive', 'showFiles', 'showFolders', 'autoSizes', 'askTrash',
+] as const
+
+function syncFromOtherWindows(e: StorageEvent) {
+  if (!e.newValue) return
+  try {
+    const v = JSON.parse(e.newValue)
+    if (e.key === 'folio.bookmarks' && Array.isArray(v) && JSON.stringify(v) !== JSON.stringify(bookmarks)) bookmarks.splice(0, bookmarks.length, ...v)
+    if (e.key === 'folio.settings' && SECONDARY) for (const k of SYNCED) if (k in v) (settings as Record<string, unknown>)[k] = v[k]
+  } catch {}
+}
+
+/** Open another Folio window at `path` (Ctrl+N). */
+export async function openWindow(path: string) {
+  const { WebviewWindow } = await import('@tauri-apps/api/webviewWindow')
+  const w = new WebviewWindow(`folio-${Date.now()}`, { url: '/?path=' + encodeURIComponent(path), title: 'Folio', width: 1100, height: 720 })
+  w.once('tauri://error', (e) => toast(String(e.payload), 'error'))
+}
+
+let started = false
+
 export async function init() {
+  // Dev hot reload re-mounts App; restoring the session twice would duplicate every tab
+  if (started) return
+  started = true
   i18n.lang = settings.lang
   sys.places = await api.getPlaces().catch(() => [])
   loadDrives()
+  window.addEventListener('storage', syncFromOtherWindows)
 
   const home = sys.places.find((p) => p.key === 'home')?.path ?? DRIVES
+  if (SECONDARY) {
+    settings.paneCount = 1
+    settings.split = { pane: 0 }
+    const start = new URLSearchParams(location.search).get('path') || home
+    const tab = new Tab()
+    panes[0].tabs.push(tab)
+    navigate(tab, start)
+    app.activePane = 0
+    listenEvents()
+    return
+  }
   type Saved = { activePane: number; panes: { active: number; tabs: string[] }[] }
   let saved: Saved | null = null
   try {
@@ -804,6 +1390,10 @@ export async function init() {
   const ap = saved?.activePane ?? 0
   app.activePane = ap < settings.paneCount && panes[ap].tabs.length ? ap : 0
 
+  listenEvents()
+}
+
+function listenEvents() {
   listen<{ key: string; path: string }>('dir-changed', (e) => {
     const tab = allTabs().find((t) => t.id === e.payload.key)
     if (!tab || !samePath(tab.path, e.payload.path)) return
@@ -827,6 +1417,7 @@ export async function init() {
   listen<JobDone>('job-done', (e) => {
     const d = e.payload
     delete jobs[d.id]
+    if (d.kind === 'trash') refreshPath(TRASH)
     if (d.cancelled) toast(t('cancelled'))
     else if (d.errors.length) {
       toast(t('jobErrors', { n: d.errors.length }) + '\n' + d.errors.slice(0, 3).join('\n'), 'error')

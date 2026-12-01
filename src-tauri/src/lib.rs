@@ -1,6 +1,8 @@
 mod archive;
 mod fsops;
 #[cfg(windows)]
+mod recycle;
+#[cfg(windows)]
 mod shell;
 mod jobs;
 mod search;
@@ -59,6 +61,14 @@ pub fn run() {
             shell::shell_menu,
             #[cfg(windows)]
             shell::file_icons,
+            #[cfg(windows)]
+            shell::create_shortcuts,
+            #[cfg(windows)]
+            recycle::bin_list,
+            #[cfg(windows)]
+            recycle::bin_restore,
+            #[cfg(windows)]
+            recycle::bin_purge,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Folio");

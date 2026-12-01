@@ -1,27 +1,32 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte'
-  import { commands } from '../commands'
+  import { commands, keysOf } from '../commands'
   import { fuzzy } from '../format'
   import { t, type Key } from '../i18n.svelte'
   import { DRIVES } from '../paths'
-  import { activeTab, app, bookmarks, goToInput, navigate, recent, sys } from '../store.svelte'
+  import { activeTab, app, bookmarks, goToInput, navigate, panes, rankedRecents, selectTab, settings, sys } from '../store.svelte'
 
-  type Item = { group: string; label: string; sub?: string; hint?: string; run: () => void }
+  type Item = { group: string; label: string; sub?: string; hint?: string; run: () => void; id?: string }
 
   let input: HTMLInputElement
   let q = $state(app.paletteText)
   let idx = $state(0)
 
+  const recents = $derived(rankedRecents())
   const all: Item[] = $derived.by(() => {
     const items: Item[] = []
     for (const c of commands) {
       if (!c.label) continue
-      items.push({ group: '⌘', label: t(c.label), hint: c.keys[0], run: c.run })
+      items.push({ group: settings.pinned.includes(c.id) ? '★' : '⌘', label: t(c.label), hint: keysOf(c)[0], run: c.run, id: c.id })
     }
+    // Open tabs, like FilePilot's tab search
+    panes.slice(0, settings.paneCount).forEach((p, pi) =>
+      p.tabs.forEach((tb, ti) => items.push({ group: '⧉', label: tb.title, sub: tb.path === DRIVES ? undefined : tb.path, run: () => selectTab(pi, ti) })),
+    )
     for (const b of bookmarks) items.push({ group: '★', label: b.name, sub: b.path, run: () => navigate(activeTab(), b.path) })
     for (const p of sys.places) items.push({ group: '⌂', label: t(p.key as Key), sub: p.path, run: () => navigate(activeTab(), p.path) })
     for (const d of sys.drives) items.push({ group: '⛁', label: d.label, sub: d.path, run: () => navigate(activeTab(), d.path) })
-    for (const r of recent) items.push({ group: '↺', label: r.split(/[\\/]/).filter(Boolean).pop() ?? r, sub: r, run: () => navigate(activeTab(), r) })
+    for (const r of recents) items.push({ group: '↺', label: r.split(/[\\/]/).filter(Boolean).pop() ?? r, sub: r, run: () => navigate(activeTab(), r) })
     items.push({ group: '⌂', label: t('thisPC'), run: () => navigate(activeTab(), DRIVES) })
     return items
   })
@@ -33,7 +38,7 @@
     const query = q.trim()
     const looksLikePath = /^([A-Za-z]:|\\\\|\/|~|%)/.test(query)
     let list: (Item & { s: number })[]
-    if (!query) list = all.filter((i) => i.group !== '↺' || recent.indexOf(i.sub!) < 8).map((i) => ({ ...i, s: 0 }))
+    if (!query) list = all.filter((i) => i.group !== '↺' || recents.indexOf(i.sub!) < 8).map((i) => ({ ...i, s: 0 }))
     else
       list = all
         .map((i) => {
@@ -58,6 +63,13 @@
     input.focus()
   })
 
+  /** Star / unstar a command for Quick commands (Ctrl+Shift+Q) */
+  function pin(id: string) {
+    const i = settings.pinned.indexOf(id)
+    if (i >= 0) settings.pinned.splice(i, 1)
+    else settings.pinned.push(id)
+  }
+
   function run(i: Item) {
     app.palette = false
     i.run()
@@ -75,6 +87,9 @@
       e.preventDefault()
     } else if (e.key === 'Escape') {
       app.palette = false
+      e.preventDefault()
+    } else if (e.ctrlKey && e.code === 'KeyD' && results[idx]?.id) {
+      pin(results[idx].id!)
       e.preventDefault()
     }
     e.stopPropagation()
@@ -97,6 +112,10 @@
           <span class="l ellipsis">{r.label}</span>
           {#if r.sub}<span class="s ellipsis">{r.sub}</span>{/if}
           {#if r.hint}<kbd>{r.hint}</kbd>{/if}
+          {#if r.id}
+            <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+            <span class="pin" class:pinned={settings.pinned.includes(r.id)} onclick={(e) => { e.stopPropagation(); pin(r.id!) }} title={t('pinCommand')}>★</span>
+          {/if}
         </button>
       {/each}
     </div>
@@ -128,6 +147,19 @@
   }
   .it.on {
     background: var(--sel);
+  }
+  .pin {
+    color: var(--text3);
+    opacity: 0;
+    padding: 0 2px;
+  }
+  .it:hover .pin,
+  .it.on .pin {
+    opacity: 1;
+  }
+  .pin.pinned {
+    color: var(--accent);
+    opacity: 1;
   }
   .g {
     width: 16px;

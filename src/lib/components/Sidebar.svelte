@@ -1,7 +1,7 @@
 <script lang="ts">
   import { formatSize } from '../format'
   import { t, type Key } from '../i18n.svelte'
-  import { DRIVES, samePath } from '../paths'
+  import { DRIVES, TRASH, isWin, samePath } from '../paths'
   import { activeTab, addTab, app, bookmarks, navigate, prompt, settings, sys, type MenuItem } from '../store.svelte'
   import Glyph from './Glyph.svelte'
   import Icon from './Icon.svelte'
@@ -74,6 +74,12 @@
         <span class="ellipsis">{t(p.key as Key)}</span>
       </button>
     {/each}
+
+    {#if isWin}
+      <button class="item" class:on={current === TRASH} data-drop={TRASH} onclick={(e) => go(TRASH, e)} onauxclick={(e) => go(TRASH, e)}>
+        <Glyph name="trash" /> <span class="ellipsis">{t('recycleBin')}</span>
+      </button>
+    {/if}
 
     <div class="group">{t('bookmarks')}</div>
     {#each bookmarks as b, i (b.path)}

@@ -1,4 +1,6 @@
 export const DRIVES = '::drives'
+/** Virtual folder: the Recycle Bin */
+export const TRASH = '::trash'
 export const isWin = navigator.userAgent.includes('Windows')
 
 export function sepOf(p: string) {
@@ -26,6 +28,7 @@ export function isRoot(p: string) {
 
 export function parent(p: string): string | null {
   if (p === DRIVES) return null
+  if (p === TRASH) return DRIVES
   if (isRoot(p)) return DRIVES
   const s = sepOf(p)
   const t = p.endsWith(s) ? p.slice(0, -1) : p
@@ -42,6 +45,7 @@ export type Crumb = { label: string; path: string }
 export function crumbs(p: string): Crumb[] {
   const out: Crumb[] = [{ label: '', path: DRIVES }]
   if (p === DRIVES) return out
+  if (p === TRASH) return [...out, { label: '', path: TRASH }]
   const s = sepOf(p)
   let rest: string
   let acc: string

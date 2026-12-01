@@ -1,20 +1,26 @@
+import { getCurrentWindow } from '@tauri-apps/api/window'
 import { api } from './api'
 import { type Key } from './i18n.svelte'
 import { t } from './i18n.svelte'
-import { DRIVES, isWin } from './paths'
+import { collator } from './format'
+import { DRIVES, TRASH, isInside, isWin, parent, samePath } from './paths'
 import {
-  activePane, activeTab, addTab, app, calcSizes, closeTab, compressItems, copyText, copyToClipboard,
+  activePane, activeTab, addTab, app, calcSizes, closeTab, closeTabs, compressItems, duplicateTab, shiftTab, copyText, copyToClipboard,
   deleteItems, extractItems, flashKey, goBack, goForward, goUp, invertSelection, MAX_PANES, newFile,
   newFolder, openEntry, otherPane, paste, refresh, reopenTab, selectAll, selectByPattern, selectOnly,
-  selectRange, selectTab, setPaneCount, settings, showProps, startFlash, startRename, stopSearch,
-  targetEntries, targets, toast, toggleBookmark, transfer, ui, updateTitle, type GroupBy, type Tab,
+  selectRange, selectTab, setPaneCount, setZoom, settings, stepFont, zoomOf, showProps, startFlash, startRename, stopSearch,
+  targetEntries, targets, toast, toggleBookmark, transfer, ui, updateTitle, groupFn, navigate, sys, typeKey,
+  applyLayout, confirmBox, currentLayout, layouts, prompt, cycleFolderView, groupOf, setGroup, setView, toggleTree,
+  treeAll, viewOf, pasteShortcuts, purgeItems, restoreItems, splitPane, closePane, evenPanes, selectPaneDir, openWindow,
+  type GroupBy, type MenuItem, type Tab,
 } from './store.svelte'
 
 export type Command = { id: string; label?: Key; keys: string[]; run: () => void }
 
 const tab = () => activeTab()
 const errToast = (e: unknown) => toast(String(e), 'error')
-const notDrives = () => tab().path !== DRIVES
+// Real folders only: not This PC, and not the Recycle Bin (its items are raw $R files that must not be renamed or moved)
+const notDrives = () => tab().path !== DRIVES && tab().path !== TRASH
 
 export const commands: Command[] = [
   { id: 'palette', label: 'commandPalette', keys: ['Ctrl+P', 'Ctrl+Shift+P', 'F1'], run: () => openPalette('') },
@@ -43,12 +49,88 @@ export const commands: Command[] = [
   { id: 'compress', label: 'compress', keys: [], run: () => compressItems(tab()) },
   { id: 'extract', label: 'extract', keys: [], run: () => extractItems(tab()) },
   { id: 'duplicate', label: 'duplicate', keys: ['Ctrl+Shift+D'], run: () => duplicate(tab()) },
+  { id: 'zoomIn', label: 'zoomIn', keys: ['Ctrl+Alt+='], run: () => zoomBy(0.25) },
+  { id: 'zoomOut', label: 'zoomOut', keys: ['Ctrl+Alt+-'], run: () => zoomBy(-0.25) },
+  { id: 'zoomReset', label: 'zoomReset', keys: ['Ctrl+Alt+0'], run: () => setZoom(tab().path, 1) },
+  { id: 'fontUp', label: 'fontUp', keys: ['Ctrl+Shift+='], run: () => stepFont(1) },
+  { id: 'fontDown', label: 'fontDown', keys: ['Ctrl+-'], run: () => stepFont(-1) },
+  { id: 'fontReset', label: 'fontReset', keys: ['Ctrl+0'], run: () => stepFont(0) },
+  { id: 'toggleSelect', label: 'toggleSelect', keys: ['Ctrl+Space'], run: () => toggleFocused(tab()) },
+  { id: 'collapseGroups', label: 'collapseGroups', keys: [], run: () => collapseGroups(tab(), true) },
+  { id: 'expandGroups', label: 'expandGroups', keys: [], run: () => collapseGroups(tab(), false) },
+  { id: 'duplicateTab', label: 'duplicateTab', keys: [], run: () => duplicateTab(app.activePane, activePane().active) },
+  { id: 'closeOtherTabs', label: 'closeOtherTabs', keys: [], run: () => { const a = activePane().active; closeTabs(app.activePane, (i) => i !== a) } },
+  { id: 'closeTabsLeft', label: 'closeTabsLeft', keys: [], run: () => { const a = activePane().active; closeTabs(app.activePane, (i) => i < a) } },
+  { id: 'closeTabsRight', label: 'closeTabsRight', keys: [], run: () => { const a = activePane().active; closeTabs(app.activePane, (i) => i > a) } },
+  { id: 'closeAllTabs', label: 'closeAllTabs', keys: ['Ctrl+Shift+W'], run: () => closeTabs(app.activePane, () => true) },
+  { id: 'moveTabLeft', label: 'moveTabLeft', keys: ['Ctrl+Shift+PageUp'], run: () => shiftTab(app.activePane, -1) },
+  { id: 'moveTabRight', label: 'moveTabRight', keys: ['Ctrl+Shift+PageDown'], run: () => shiftTab(app.activePane, 1) },
+  { id: 'increaseSpacing', label: 'increaseSpacing', keys: [], run: () => (settings.rowSpacing = Math.min(4, settings.rowSpacing + 1)) },
+  { id: 'decreaseSpacing', label: 'decreaseSpacing', keys: [], run: () => (settings.rowSpacing = Math.max(0, settings.rowSpacing - 1)) },
+  { id: 'toggleExt', label: 'toggleExt', keys: [], run: () => (settings.showExt = !settings.showExt) },
+  { id: 'toggleFiles', label: 'toggleFiles', keys: [], run: () => (settings.showFiles = !settings.showFiles || !settings.showFolders) },
+  { id: 'toggleFolders', label: 'toggleFolders', keys: [], run: () => (settings.showFolders = !settings.showFolders || !settings.showFiles) },
+  { id: 'toggleCheckboxes', label: 'toggleCheckboxes', keys: [], run: () => (settings.checkboxes = !settings.checkboxes) },
+  { id: 'fitColumns', label: 'fitColumns', keys: ['Ctrl+='], run: () => ui.fitColumns[app.activePane]() },
+  { id: 'fullscreen', label: 'fullscreen', keys: ['F11'], run: toggleFullscreen },
+  { id: 'typesPopup', label: 'typesPopup', keys: ['Alt+T'], run: typesPopup },
+  { id: 'foldersPopup', label: 'foldersPopup', keys: ['Alt+ArrowDown'], run: () => {
+    const r = document.querySelector('.pane.active .crumbs, .pane.active .addr')?.getBoundingClientRect()
+    foldersPopup(tab(), tab().path, r?.left ?? 200, r?.bottom ?? 100)
+  } },
+  { id: 'cycleDirOrder', label: 'cycleDirOrder', keys: [], run: () => {
+    settings.dirOrder = settings.dirOrder === 'first' ? 'last' : settings.dirOrder === 'last' ? 'mixed' : 'first'
+    toast(t(DIR_ORDER_LABEL[settings.dirOrder]))
+  } },
+  { id: 'copyPathSmart', label: 'copyPathSmart', keys: [], run: () => {
+    const p = targets(tab())
+    copyText((p.length ? p : [tab().path]).map((x) => (/[\s&()[\]{}^=;!'+,`~]/.test(x) ? `"${x}"` : x)).join('\n'))
+  } },
+  { id: 'quickCommands', label: 'quickCommands', keys: ['Ctrl+Shift+Q'], run: quickCommands },
+  { id: 'layouts', label: 'layouts', keys: [], run: layoutsMenu },
+  { id: 'saveLayout', label: 'saveLayout', keys: [], run: saveLayout },
+  { id: 'openBin', label: 'openBin', keys: [], run: () => navigate(tab(), TRASH) },
+  { id: 'restore', label: 'restore', keys: [], run: () => restoreItems(tab()) },
+  { id: 'emptyBin', label: 'emptyBin', keys: [], run: async () => {
+    const tb = tab().path === TRASH ? tab() : null
+    if (tb) purgeItems(tb, true)
+    else {
+      await navigate(tab(), TRASH)
+      purgeItems(tab(), true)
+    }
+  } },
+  { id: 'pasteShortcut', label: 'pasteShortcut', keys: [], run: () => pasteShortcuts(tab()) },
+  { id: 'splitRight', label: 'splitRight', keys: ['Ctrl+Shift+S'], run: () => splitPane('row') },
+  { id: 'splitDown', label: 'splitDown', keys: ['Ctrl+S'], run: () => splitPane('col') },
+  { id: 'closePane', label: 'closePane', keys: [], run: () => closePane(app.activePane) },
+  { id: 'evenPanes', label: 'evenPanes', keys: [], run: evenPanes },
+  ...(['left', 'right', 'up', 'down'] as const).map((d) => ({
+    id: 'pane' + d[0].toUpperCase() + d.slice(1),
+    label: ('pane' + d[0].toUpperCase() + d.slice(1)) as Key,
+    keys: ['Ctrl+Alt+Arrow' + d[0].toUpperCase() + d.slice(1)],
+    run: () => selectPaneDir(d),
+  })),
+  { id: 'newWindow', label: 'newWindow', keys: ['Ctrl+N'], run: () => openWindow(tab().path) },
   { id: 'moreOptions', label: 'moreOptions', keys: ['Shift+F10'], run: () => nativeMenuAtFocus() },
   { id: 'togglePreview', label: 'togglePreview', keys: ['Alt+P', 'Space'], run: () => (settings.preview = !settings.preview) },
   { id: 'toggleHidden', label: 'toggleHidden', keys: ['Ctrl+H'], run: () => (settings.showHidden = !settings.showHidden) },
   { id: 'toggleSidebar', label: 'toggleSidebar', keys: ['Ctrl+B'], run: () => (settings.sidebar = !settings.sidebar) },
-  { id: 'viewDetails', label: 'viewDetails', keys: ['Ctrl+1'], run: () => (settings.view = 'details') },
-  { id: 'viewGrid', label: 'viewGrid', keys: ['Ctrl+2'], run: () => (settings.view = 'grid') },
+  { id: 'viewDetails', label: 'viewDetails', keys: ['Ctrl+1', 'Ctrl+Shift+1'], run: () => setView(tab(), 'details') },
+  { id: 'viewTree', label: 'viewTree', keys: ['Ctrl+Shift+2'], run: () => setView(tab(), 'tree') },
+  { id: 'viewList', label: 'viewList', keys: ['Ctrl+Shift+3'], run: () => setView(tab(), 'list') },
+  { id: 'viewGrid', label: 'viewGrid', keys: ['Ctrl+2'], run: () => setView(tab(), 'grid') },
+  ...([['viewMedium', 'Ctrl+Shift+4', 0.75], ['viewLarge', 'Ctrl+Shift+5', 1.25], ['viewXL', 'Ctrl+Shift+6', 2]] as const).map(([id, key, z]) => ({
+    id,
+    label: id as Key,
+    keys: [key],
+    run: () => {
+      setView(tab(), 'grid')
+      setZoom(tab().path, z)
+    },
+  })),
+  { id: 'folderView', label: 'folderView', keys: [], run: () => cycleFolderView(tab()) },
+  { id: 'treeExpandAll', label: 'treeExpandAll', keys: [], run: () => treeAll(tab(), true) },
+  { id: 'treeCollapseAll', label: 'treeCollapseAll', keys: [], run: () => treeAll(tab(), false) },
   { id: 'newFolder', label: 'newFolder', keys: ['Ctrl+Shift+N'], run: () => newFolder(tab()) },
   { id: 'newFile', label: 'newFile', keys: ['Ctrl+Alt+N'], run: () => newFile(tab()) },
   { id: 'rename', label: 'rename', keys: ['F2'], run: () => startRename(tab()) },
@@ -72,7 +154,7 @@ export const commands: Command[] = [
   { id: 'focusFilter', label: 'focusFilter', keys: ['Ctrl+F'], run: () => ui.focusFilter[app.activePane]() },
   { id: 'searchSub', label: 'searchSub', keys: ['Ctrl+Shift+F'], run: () => ui.focusFilter[app.activePane]('\u0000search') },
   { id: 'focusAddress', label: 'focusAddress', keys: ['Ctrl+L', 'Alt+D'], run: () => ui.editAddress[app.activePane]() },
-  { id: 'calcSizes', label: 'calcSizes', keys: ['Ctrl+Shift+S'], run: () => calcSizes(tab()) },
+  { id: 'calcSizes', label: 'calcSizes', keys: ['Alt+R'], run: () => calcSizes(tab()) },
   { id: 'copyToOther', label: 'copyToOther', keys: ['Shift+F5'], run: () => toOther('copy') },
   { id: 'moveToOther', label: 'moveToOther', keys: ['Shift+F6'], run: () => toOther('move') },
   { id: 'properties', label: 'properties', keys: ['Alt+Enter'], run: () => { const e = targetEntries(tab())[0]; if (e) showProps(e) } },
@@ -93,6 +175,11 @@ function cycleTab(d: number) {
   selectTab(app.activePane, (p.active + d + n) % n)
 }
 
+/** Grow / shrink items in the active folder (Ctrl+wheel does the same in finer steps). */
+export function zoomBy(d: number) {
+  setZoom(tab().path, zoomOf(tab().path) + d)
+}
+
 function switchPane(d: number) {
   const n = Math.min(MAX_PANES, settings.paneCount)
   if (n < 2) return
@@ -101,11 +188,112 @@ function switchPane(d: number) {
   updateTitle()
 }
 
-const GROUPS: GroupBy[] = ['none', 'type', 'date']
-export const GROUP_LABEL: Record<GroupBy, Key> = { none: 'groupNone', type: 'type', date: 'modified' }
+const GROUPS: GroupBy[] = ['none', 'type', 'date', 'name', 'size', 'created']
+export const GROUP_LABEL: Record<GroupBy, Key> = { none: 'groupNone', type: 'type', date: 'modified', name: 'name', size: 'size', created: 'created' }
 function cycleGroup() {
-  settings.groupBy = GROUPS[(GROUPS.indexOf(settings.groupBy) + 1) % GROUPS.length]
-  toast(`${t('groupBy')}: ${t(GROUP_LABEL[settings.groupBy])}`)
+  const g = GROUPS[(GROUPS.indexOf(groupOf(tab())) + 1) % GROUPS.length]
+  setGroup(tab(), g)
+  toast(`${t('groupBy')}: ${t(GROUP_LABEL[g])}`)
+}
+
+export const DIR_ORDER_LABEL = { first: 'dirFirst', last: 'dirLast', mixed: 'dirMixed' } as const
+
+/** FilePilot's type dropdown: show or hide each file type in this folder. Stays open while toggling. */
+function typesPopup() {
+  const tb = tab()
+  const counts = new Map<string, number>()
+  for (const e of tb.entries) {
+    if (!settings.showHidden && e.hidden) continue
+    const k = typeKey(e)
+    counts.set(k, (counts.get(k) ?? 0) + 1)
+  }
+  const keys = [...counts.keys()].sort((a, b) => (a === '/' ? -1 : b === '/' ? 1 : a.localeCompare(b)))
+  if (!keys.length) return
+  const flip = (k: string) => {
+    const s = new Set(tb.hiddenTypes)
+    if (!s.delete(k)) s.add(k)
+    tb.hiddenTypes = s
+  }
+  const items: MenuItem[] = [
+    { label: t('showAllTypes'), icon: 'eye', keep: true, run: () => (tb.hiddenTypes = new Set()) },
+    { label: t('hideAllTypes'), keep: true, run: () => (tb.hiddenTypes = new Set(keys)) },
+    'sep',
+    ...keys.map((k): MenuItem => ({
+      label: `${k === '/' ? t('kind_folder') : k ? '.' + k : t('noExtension')}`,
+      hint: String(counts.get(k)),
+      keep: true,
+      checked: () => !tb.hiddenTypes.has(k),
+      run: () => flip(k),
+    })),
+  ]
+  const r = document.querySelector('.pane.active .filter')?.getBoundingClientRect()
+  app.menu = { x: r?.left ?? 200, y: r?.bottom ?? 100, items }
+}
+
+/** Dropdown of the subfolders of `path` (FilePilot's folder dropdown on the path bar). */
+export async function foldersPopup(tb: Tab, path: string, x: number, y: number) {
+  const dirs =
+    path === DRIVES
+      ? sys.drives.map((d) => ({ name: d.label, path: d.path }))
+      : (await api.listDir(path).catch(() => []))
+          .filter((e) => e.isDir && (settings.showHidden || !e.hidden))
+          .sort((a, b) => collator.compare(a.name, b.name))
+  if (!dirs.length) return
+  app.menu = { x, y, items: dirs.slice(0, 500).map((d) => ({ label: d.name, icon: 'folder', run: () => navigate(tb, d.path) })) }
+}
+
+/** FilePilot's Quick commands: the commands you starred in the palette. */
+function quickCommands() {
+  const items: MenuItem[] = settings.pinned
+    .map((id) => commands.find((c) => c.id === id))
+    .filter((c): c is Command => !!c?.label)
+    .map((c) => ({ label: t(c.label!), hint: keysOf(c)[0], run: c.run }))
+  if (!items.length) {
+    toast(t('noQuickCommands'))
+    return
+  }
+  app.menu = { x: innerWidth / 2 - 150, y: 90, items }
+}
+
+async function saveLayout() {
+  const name = (await prompt(t('saveLayout'), layouts.length ? '' : t('layout')))?.trim()
+  if (!name) return
+  const i = layouts.findIndex((l) => l.name === name)
+  if (i >= 0 && !(await confirmBox(t('overwriteLayout', { name })))) return
+  const l = currentLayout(name)
+  if (i >= 0) layouts[i] = l
+  else layouts.push(l)
+  toast(t('layoutSaved', { name }))
+}
+
+function layoutsMenu() {
+  const items: MenuItem[] = layouts.map((l) => ({ label: l.name, icon: 'layout', hint: `${l.paneCount}×`, run: () => applyLayout(l) }))
+  if (items.length) items.push('sep')
+  items.push({ label: t('saveLayout') + '…', icon: 'plus', run: saveLayout })
+  if (layouts.length) {
+    items.push({ label: t('deleteLayout'), icon: 'trash', items: layouts.map((l, i) => ({ label: l.name, danger: true, run: () => layouts.splice(i, 1) })) })
+  }
+  app.menu = { x: innerWidth / 2 - 150, y: 90, items }
+}
+
+function toggleFocused(tb: Tab) {
+  const f = tb.focus
+  if (!f) return
+  const s = new Set(tb.selected)
+  if (!s.delete(f)) s.add(f)
+  tb.selected = s
+  tb.anchor = f
+}
+
+/** Fold every group of the current grouping (or unfold them all). */
+export function collapseGroups(tb: Tab, fold: boolean) {
+  const g = groupFn(groupOf(tb))
+  tb.collapsed = fold && g ? new Set(tb.sorted.map((e) => g(e).label)) : new Set()
+}
+
+async function toggleFullscreen() {
+  const w = getCurrentWindow()
+  w.setFullscreen(!(await w.isFullscreen())).catch(errToast)
 }
 
 export function duplicate(tb: Tab) {
@@ -115,7 +303,7 @@ export function duplicate(tb: Tab) {
 /** Explorer's own context menu for the selection, at a client point in CSS px. Windows only. */
 export function nativeMenu(tb: Tab, x: number, y: number, extended = false) {
   const p = targets(tb)
-  if (!p.length || !isWin) return
+  if (!p.length || !isWin || tb.path === TRASH) return
   const r = window.devicePixelRatio || 1
   api.shellMenu(p, Math.round(x * r), Math.round(y * r), extended).catch(errToast)
 }
@@ -126,6 +314,7 @@ function nativeMenuAtFocus() {
 }
 
 function toOther(kind: 'copy' | 'move') {
+  if (tab().path === TRASH) return
   if (settings.paneCount < 2) {
     setPaneCount(2)
     return
@@ -178,7 +367,7 @@ function isPrintable(e: KeyboardEvent) {
 
 /** Global keyboard handler (installed by App). */
 // WebView2 browser shortcuts that would reload or print the app
-const BROWSER_KEYS = new Set(['F5', 'Ctrl+R', 'Ctrl+Shift+R', 'Ctrl+F5', 'Ctrl+P', 'Ctrl+F', 'Ctrl+G', 'Ctrl+U', 'Ctrl+J', 'F3', 'F7', 'Ctrl+S', 'Ctrl+O', 'Ctrl+N'])
+const BROWSER_KEYS = new Set(['F5', 'Ctrl+R', 'Ctrl+Shift+R', 'Ctrl+F5', 'Ctrl+P', 'Ctrl+F', 'Ctrl+G', 'Ctrl+U', 'Ctrl+J', 'F3', 'F7', 'Ctrl+S', 'Ctrl+O', 'Ctrl+N', 'Ctrl+=', 'Ctrl+-', 'Ctrl+0', 'Ctrl+Shift+='])
 
 export function handleKey(e: KeyboardEvent) {
   if (BROWSER_KEYS.has(keyString(e))) e.preventDefault()
@@ -205,7 +394,7 @@ export function handleKey(e: KeyboardEvent) {
     return
   }
 
-  if (listNav(e, tab())) {
+  if (listNav(e, tab()) || (settings.vimKeys && vimKey(e))) {
     e.preventDefault()
     return
   }
@@ -228,14 +417,69 @@ export function handleKey(e: KeyboardEvent) {
   }
 }
 
+let lastG = 0
+
+/** Optional Vim-style keys (Settings). Letters come from e.code so they work on the Khmer layout. */
+function vimKey(e: KeyboardEvent) {
+  if (e.ctrlKey || e.altKey || e.metaKey || !e.code.startsWith('Key') && e.code !== 'Slash') return false
+  const t = tab()
+  const nav = (key: string) => listNav({ key, shiftKey: e.shiftKey, ctrlKey: false, altKey: false } as KeyboardEvent, t)
+  const grid = gridInfo.cols[app.activePane] > 1
+  switch (e.code) {
+    case 'KeyJ': return nav('ArrowDown')
+    case 'KeyK': return nav('ArrowUp')
+    case 'KeyH':
+      if (grid) return nav('ArrowLeft')
+      goUp(t)
+      return true
+    case 'KeyL': {
+      if (grid) return nav('ArrowRight')
+      const f = t.view.find((x) => x.path === t.focus)
+      if (f?.isDir) openEntry(t, f)
+      return true
+    }
+    case 'KeyG':
+      if (e.shiftKey) return nav('End')
+      if (Date.now() - lastG < 600) {
+        lastG = 0
+        return nav('Home')
+      }
+      lastG = Date.now()
+      return true
+    case 'KeyY': copyToClipboard(t, 'copy'); return true
+    case 'KeyP': paste(t); return true
+    case 'KeyI': startRename(t); return true
+    case 'Slash': ui.focusFilter[app.activePane](); return true
+  }
+  return false
+}
+
 /** Arrow keys, Home/End, PageUp/Down, Enter. Returns true if handled. */
 function listNav(e: KeyboardEvent, t: Tab) {
   if (e.altKey) return false
   const v = t.view
   if (!v.length) return false
-  const cols = settings.view === 'grid' ? Math.max(1, gridInfo.cols[app.activePane]) : 1
+  const cols = Math.max(1, gridInfo.cols[app.activePane])
   const page = Math.max(1, gridInfo.pageRows[app.activePane] - 1) * cols
   let i = v.findIndex((x) => x.path === t.focus)
+  // Tree view: → opens a folder (or steps into it), ← closes it (or goes to its parent row); with Shift: all
+  if (viewOf(t) === 'tree' && cols === 1 && !e.ctrlKey && (e.key === 'ArrowRight' || e.key === 'ArrowLeft')) {
+    const cur = v[i]
+    if (e.shiftKey) treeAll(t, e.key === 'ArrowRight')
+    else if (!cur) return false
+    else if (e.key === 'ArrowRight') {
+      if (cur.isDir && t.treeOpen.has(cur.path)) {
+        const next = v[i + 1]
+        if (next && isInside(next.path, cur.path)) selectOnly(t, next.path)
+      } else toggleTree(t, cur, true)
+    } else if (cur.isDir && t.treeOpen.has(cur.path)) toggleTree(t, cur, false)
+    else {
+      const up = parent(cur.path)
+      if (up && !samePath(up, t.path)) selectOnly(t, up)
+    }
+    t.scrollToFocus++
+    return true
+  }
   let d = 0
   switch (e.key) {
     case 'ArrowDown': d = cols; break
@@ -258,7 +502,6 @@ function listNav(e: KeyboardEvent, t: Tab) {
     default:
       return false
   }
-  if (e.ctrlKey && !e.shiftKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) return false
   const next = v[Math.max(0, Math.min(v.length - 1, (i < 0 ? 0 : i + d)))]
   if (e.shiftKey) selectRange(t, next.path)
   else if (e.ctrlKey) t.focus = next.path
@@ -268,7 +511,7 @@ function listNav(e: KeyboardEvent, t: Tab) {
 }
 
 /** FileList reports its geometry here so keyboard paging works per pane. */
-export const gridInfo = { cols: [1, 1], pageRows: [20, 20] }
+export const gridInfo = { cols: [1, 1, 1, 1], pageRows: [20, 20, 20, 20] }
 
 export function runCommand(id: string) {
   commands.find((c) => c.id === id)?.run()

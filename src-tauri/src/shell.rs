@@ -231,3 +231,56 @@ unsafe fn icon_rgba(icon: windows::Win32::UI::WindowsAndMessaging::HICON) -> Opt
     free(&ii);
     px.map(|px| (w as u32, h as u32, px))
 }
+
+// ---------------------------------------------------------------- shortcuts
+
+/// "Paste as shortcut": create a .lnk in `dir` for each target. Never replaces an existing file.
+#[tauri::command]
+pub async fn create_shortcuts(targets: Vec<String>, dir: String) -> R<Vec<String>> {
+    use windows::Win32::System::Com::{CoCreateInstance, IPersistFile, CLSCTX_INPROC_SERVER};
+    use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
+    tauri::async_runtime::spawn_blocking(move || {
+        let com = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        let dir = crate::util::fix_path(&dir);
+        let mut made = Vec::new();
+        let mut errors = Vec::new();
+        for t in &targets {
+            let p = Path::new(t);
+            // a drive root (C:\) has no file name: use "C" so the shortcut still lands in `dir`
+            let name = p.file_stem().or(p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| t.trim_end_matches(['\\', '/', ':']).to_string());
+            let name: String = name.chars().filter(|c| !matches!(c, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|')).collect();
+            // reserve the name first so nothing that appears meanwhile gets overwritten by Save
+            let lnk = crate::util::unique_path(&dir, &format!("{name} - Shortcut.lnk"));
+            if let Err(e) = std::fs::OpenOptions::new().write(true).create_new(true).open(&lnk) {
+                errors.push(format!("{t}: {e}"));
+                continue;
+            }
+            let r: windows::core::Result<()> = unsafe {
+                (|| {
+                    let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
+                    link.SetPath(&HSTRING::from(t.as_str()))?;
+                    if let Some(parent) = p.parent() {
+                        link.SetWorkingDirectory(&HSTRING::from(parent.as_os_str()))?;
+                    }
+                    link.cast::<IPersistFile>()?.Save(&HSTRING::from(lnk.as_os_str()), true)
+                })()
+            };
+            match r {
+                Ok(()) => made.push(lnk.to_string_lossy().into_owned()),
+                Err(e) => {
+                    let _ = std::fs::remove_file(&lnk); // our empty placeholder
+                    errors.push(format!("{t}: {e}"));
+                }
+            }
+        }
+        if com.is_ok() {
+            unsafe { CoUninitialize() };
+        }
+        if made.is_empty() && !errors.is_empty() {
+            return Err(errors.join("\n"));
+        }
+        Ok(made)
+    })
+    .await
+    .map_err(es)?
+}

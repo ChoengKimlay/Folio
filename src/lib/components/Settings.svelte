@@ -1,7 +1,7 @@
 <script lang="ts">
-  import { commands, GROUP_LABEL, keysOf, keyString } from '../commands'
+  import { commands, DIR_ORDER_LABEL, GROUP_LABEL, keysOf, keyString } from '../commands'
   import { t, type Key } from '../i18n.svelte'
-  import { app, MAX_PANES, setPaneCount, settings, THEMES, updateTitle, type Theme } from '../store.svelte'
+  import { app, FONT_MAX, FONT_MIN, MAX_PANES, setPaneCount, settings, THEMES, updateTitle, type Theme } from '../store.svelte'
 
   type Page = 'general' | 'appearance' | 'shortcuts'
   let page: Page = $state('general')
@@ -76,6 +76,13 @@
             {/each}
           </select>
 
+          <label for="s-dirs">{t('dirOrder')}</label>
+          <select id="s-dirs" bind:value={settings.dirOrder}>
+            {#each Object.entries(DIR_ORDER_LABEL) as [v, label] (v)}
+              <option value={v}>{t(label)}</option>
+            {/each}
+          </select>
+
           <label for="s-group">{t('groupBy')}</label>
           <select id="s-group" bind:value={settings.groupBy}>
             {#each Object.entries(GROUP_LABEL) as [g, label] (g)}
@@ -86,9 +93,9 @@
           <span></span>
           <div class="checks">
             <label><input type="checkbox" bind:checked={settings.showHidden} /> {t('showHidden')}</label>
-            <label><input type="checkbox" bind:checked={settings.foldersFirst} /> {t('foldersFirst')}</label>
             <label><input type="checkbox" bind:checked={settings.askTrash} /> {t('askTrash')}</label>
             <label><input type="checkbox" bind:checked={settings.autoSizes} /> {t('autoSizes')}</label>
+            <label><input type="checkbox" bind:checked={settings.vimKeys} /> {t('vimKeys')}</label>
           </div>
         </div>
       {:else if page === 'appearance'}
@@ -115,13 +122,23 @@
 
           <label for="s-fs">{t('textSize')}</label>
           <div class="row">
-            <input id="s-fs" type="range" min="11" max="18" step="1" bind:value={settings.fontSize} />
+            <input id="s-fs" type="range" min={FONT_MIN} max={FONT_MAX} step="1" bind:value={settings.fontSize} />
             <span>{settings.fontSize}px</span>
+          </div>
+
+          <label for="s-sp">{t('rowSpacing')}</label>
+          <div class="row">
+            <input id="s-sp" type="range" min="0" max="4" step="1" bind:value={settings.rowSpacing} />
+            <span>+{settings.rowSpacing}</span>
           </div>
 
           <span></span>
           <div class="checks">
             <label><input type="checkbox" bind:checked={settings.nativeIcons} /> {t('nativeIcons')}</label>
+            <label><input type="checkbox" bind:checked={settings.showExt} /> {t('showExt')}</label>
+            <label><input type="checkbox" bind:checked={settings.altRows} /> {t('altRows')}</label>
+            <label><input type="checkbox" bind:checked={settings.dimInactive} /> {t('dimInactive')}</label>
+            <label><input type="checkbox" bind:checked={settings.checkboxes} /> {t('showCheckboxes')}</label>
           </div>
         </div>
       {:else}

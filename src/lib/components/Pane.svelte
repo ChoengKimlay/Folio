@@ -1,12 +1,14 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte'
   import { t } from '../i18n.svelte'
-  import { DRIVES, crumbs } from '../paths'
+  import { DRIVES, TRASH, crumbs } from '../paths'
   import {
-    addTab, app, closeTab, goBack, goForward, goToInput, goUp, moveTab, navigate, panes, refresh,
+    addTab, app, closeTab, closeTabs, duplicateTab, goBack, goForward, goToInput, goUp, moveTab, navigate, panes, refresh,
+    reopenTab, type MenuItem, splitPane, closePane,
     selectTab, settings, startSearch, stopSearch, ui, updateTitle, type Pane,
   } from '../store.svelte'
   import FileList from './FileList.svelte'
+  import { foldersPopup } from '../commands'
   import Glyph from './Glyph.svelte'
 
   let { paneIdx }: { paneIdx: number } = $props()
@@ -21,7 +23,7 @@
 
   async function editAddress() {
     app.activePane = paneIdx
-    addrValue = tab.path === DRIVES ? '' : tab.path
+    addrValue = tab.path === DRIVES || tab.path === TRASH ? '' : tab.path
     editing = true
     await tick()
     addrInput?.focus()
@@ -127,6 +129,30 @@
     )
   }
 
+  function tabMenu(e: MouseEvent, i: number) {
+    e.preventDefault()
+    selectTab(paneIdx, i)
+    const n = pane.tabs.length
+    const items: MenuItem[] = [
+      { label: t('newTab'), icon: 'plus', hint: 'Ctrl+T', run: () => addTab(paneIdx, pane.tabs[i].path) },
+      { label: t('duplicateTab'), icon: 'duplicate', run: () => duplicateTab(paneIdx, i) },
+      { label: t('reopenTab'), icon: 'refresh', hint: 'Ctrl+Shift+T', run: reopenTab },
+      'sep',
+      { label: t('closeTab'), icon: 'close', hint: 'Ctrl+W', run: () => closeTab(paneIdx, i) },
+      ...(n > 1 ? [
+        { label: t('closeOtherTabs'), run: () => closeTabs(paneIdx, (j) => j !== i) },
+        ...(i > 0 ? [{ label: t('closeTabsLeft'), run: () => closeTabs(paneIdx, (j) => j < i) }] : []),
+        ...(i < n - 1 ? [{ label: t('closeTabsRight'), run: () => closeTabs(paneIdx, (j) => j > i) }] : []),
+      ] : []),
+      { label: t('closeAllTabs'), hint: 'Ctrl+Shift+W', danger: true, run: () => closeTabs(paneIdx, () => true) },
+      'sep',
+      { label: t('splitRight'), icon: 'split', hint: 'Ctrl+Shift+S', run: () => { app.activePane = paneIdx; splitPane('row') } },
+      { label: t('splitDown'), icon: 'layout', hint: 'Ctrl+S', run: () => { app.activePane = paneIdx; splitPane('col') } },
+      ...(settings.paneCount > 1 ? [{ label: t('closePane'), icon: 'close', run: () => closePane(paneIdx) } as MenuItem] : []),
+    ]
+    app.menu = { x: e.clientX, y: e.clientY, items }
+  }
+
   const cr = $derived(crumbs(tab.path))
 
   // Keep the deepest folder visible when the path is longer than the bar
@@ -140,7 +166,7 @@
 </script>
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
-<section class="pane" class:active onpointerdown={() => { if (!active) { app.activePane = paneIdx; updateTitle() } }}>
+<section class="pane" data-pane={paneIdx} class:active onpointerdown={() => { if (!active) { app.activePane = paneIdx; updateTitle() } }}>
   <div class="tabs">
     {#each pane.tabs as tb, i (tb.id)}
       <div
@@ -150,6 +176,7 @@
         data-pane={paneIdx}
         data-drop={tb.path !== DRIVES ? tb.path : undefined}
         onpointerdown={(e) => tabDown(e, i)}
+        oncontextmenu={(e) => tabMenu(e, i)}
         title={tb.path === DRIVES ? t('thisPC') : tb.path}
       >
         <span class="ellipsis">{tb.searchActive ? '🔍 ' : ''}{tb.title}</span>
@@ -173,11 +200,15 @@
       <!-- svelte-ignore a11y_click_events_have_key_events -->
       <div class="addr crumbs" use:scrollEnd={tab.path} onclick={(e) => { if (e.target === e.currentTarget) editAddress() }}>
         {#each cr as c, i (c.path)}
-          {#if i > 0}<span class="sep"><Glyph name="chevron" size={12} /></span>{/if}
+          {#if i > 0}
+            {@const up = cr[i - 1].path}
+            <button class="sep" onclick={(e) => { const r = e.currentTarget.getBoundingClientRect(); foldersPopup(tab, up, r.left, r.bottom) }} title={t('foldersPopup')}><Glyph name="chevron" size={12} /></button>
+          {/if}
           <button class="crumb" data-drop={c.path !== DRIVES ? c.path : undefined} onclick={() => navigate(tab, c.path)}>
-            {#if i === 0}<Glyph name="pc" size={14} />{#if cr.length === 1}&nbsp;{t('thisPC')}{/if}{:else}{c.label}{/if}
+            {#if i === 0}<Glyph name="pc" size={14} />{#if cr.length === 1}&nbsp;{t('thisPC')}{/if}{:else if c.path === TRASH}{t('recycleBin')}{:else}{c.label}{/if}
           </button>
         {/each}
+        <button class="sep" onclick={(e) => { const r = e.currentTarget.getBoundingClientRect(); foldersPopup(tab, tab.path, r.left, r.bottom) }} title={t('foldersPopup') + ' (Alt+↓)'}><Glyph name="chevron" size={12} /></button>
       </div>
     {/if}
 
@@ -318,6 +349,15 @@
   .sep {
     color: var(--text3);
     flex: none;
+    height: 80%;
+    padding: 0 2px;
+    border-radius: 4px;
+    display: flex;
+    align-items: center;
+  }
+  .sep:hover {
+    background: var(--hover);
+    color: var(--text);
   }
   .filter {
     display: flex;

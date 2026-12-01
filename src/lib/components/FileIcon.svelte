@@ -11,7 +11,8 @@
 </script>
 
 {#if src}
-  <img {src} width={size} height={size} alt="" draggable="false" />
+  <!-- Windows icons are 48px bitmaps: past 64px they only get blurry -->
+  <img {src} width={Math.min(size, 64)} height={Math.min(size, 64)} alt="" draggable="false" />
 {:else}
   <Icon {kind} {size} />
 {/if}

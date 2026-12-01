@@ -26,9 +26,10 @@
 
   function choose(it: Item) {
     if (it.items) return
-    close()
+    if (!it.keep) close()
     it.run?.()
   }
+  const isChecked = (it: Item) => (typeof it.checked === 'function' ? it.checked() : it.checked)
 
   /** Keep a menu inside the window; submenus flip to the left of their parent. */
   function fit(node: HTMLElement, li: number) {
@@ -110,7 +111,7 @@
           onclick={(e) => (it.items ? activate(li, i, e.currentTarget) : choose(it))}
         >
           <span class="ic">
-            {#if it.checked}<Glyph name="check" size={14} />{:else if it.icon}<Glyph name={it.icon} size={15} />{/if}
+            {#if isChecked(it)}<Glyph name="check" size={14} />{:else if it.icon}<Glyph name={it.icon} size={15} />{/if}
           </span>
           <span class="lb">{it.label}</span>
           {#if it.hint}<kbd>{it.hint}</kbd>{/if}
