@@ -75,7 +75,11 @@ async function flush() {
     for (const [k] of batch) inflight.delete(k)
     busy = false
   }
-  if (waiting.size) flush()
+  // deferred: a throw before the first await would otherwise recurse synchronously
+  if (waiting.size && !timer) {
+    timer = true
+    setTimeout(flush, 16)
+  }
 }
 
 /**

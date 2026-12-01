@@ -1101,7 +1101,8 @@ export function setFolderScope(tab: Tab, scope: 'none' | 'this' | 'sub') {
     delete zooms[k] // the default zoom applies again too (not setZoom: that would now hit an ancestor's entry)
   } else {
     const z = zoomOf(tab.path) // keep the zoom the folder was showing, e.g. an ancestor's
-    folderViews[k] = { sortKey: tab.sortKey, sortDir: tab.sortDir, view: viewOf(tab), groupBy: groupOf(tab), sub: scope === 'sub' }
+    // "location" only exists in search results
+    folderViews[k] = { sortKey: tab.sortKey === 'location' ? 'name' : tab.sortKey, sortDir: tab.sortDir, view: viewOf(tab), groupBy: groupOf(tab), sub: scope === 'sub' }
     setZoom(tab.path, z)
   }
   // every open tab at or under this folder (this one too) follows the change
