@@ -60,6 +60,12 @@ pub fn run() {
             #[cfg(windows)]
             shell::shell_menu,
             #[cfg(windows)]
+            shell::shell_menu_items,
+            #[cfg(windows)]
+            shell::shell_menu_invoke,
+            #[cfg(windows)]
+            shell::shell_menu_close,
+            #[cfg(windows)]
             shell::file_icons,
             #[cfg(windows)]
             shell::thumbnails,

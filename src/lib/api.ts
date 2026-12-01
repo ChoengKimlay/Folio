@@ -28,6 +28,9 @@ export type Drive = {
 export type Place = { key: string; path: string }
 export type Preview = { binary: boolean; text: string; truncated: boolean; size: number }
 export type DirSize = { path: string; size: number; files: number; dirs: number }
+/** A Windows shell menu item; `icon` is a PNG data URL */
+export type ShellItem = { id: number; label: string; verb: string | null; icon: string | null; sep: boolean; items: ShellItem[] }
+export type ShellMenu = { token: number; items: ShellItem[] }
 export type JobKind = 'copy' | 'move' | 'trash' | 'delete' | 'compress' | 'extract'
 export type ConflictPolicy = 'rename' | 'overwrite' | 'skip'
 export type JobProgress = {
@@ -76,9 +79,14 @@ export const api = {
   cancelJob: (id: number) => invoke<void>('cancel_job', { id }),
   watch: (key: string, path: string) => invoke<void>('watch_dir', { key, path }),
   unwatch: (key: string) => invoke<void>('unwatch_dir', { key }),
-  /** Explorer's own context menu; x/y are client coordinates in physical pixels. Windows only. */
-  shellMenu: (paths: string[], x: number, y: number, extended: boolean) =>
-    invoke<void>('shell_menu', { paths, x, y, extended }),
+  /** Explorer's own context menu; x/y are client coordinates in physical pixels.
+   *  `background`: the menu for empty space in the folder `paths[0]`. Windows only. */
+  shellMenu: (paths: string[], x: number, y: number, extended: boolean, background = false) =>
+    invoke<void>('shell_menu', { paths, x, y, extended, background }),
+  /** The shell's items as data, minus verbs Folio does itself; close the token when the menu closes. Windows only. */
+  shellMenuItems: (paths: string[], background: boolean) => invoke<ShellMenu>('shell_menu_items', { paths, background }),
+  shellMenuInvoke: (token: number, id: number) => invoke<void>('shell_menu_invoke', { token, id }),
+  shellMenuClose: (token: number) => invoke<void>('shell_menu_close', { token }),
   /** Keys are ".ext" or a full path; values are PNG data URLs. Windows only. */
   fileIcons: (keys: string[]) => invoke<Record<string, string>>('file_icons', { keys }),
   /** Shell thumbnails (folders: Windows' contents preview) as PNG data URLs; paths with none are absent. Windows only. */

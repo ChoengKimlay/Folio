@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, tick } from 'svelte'
+  import { onMount, tick, untrack } from 'svelte'
   import { fuzzy } from '../format'
   import { t } from '../i18n.svelte'
   import { app, ui, type MenuItem } from '../store.svelte'
@@ -8,7 +8,9 @@
   type Item = Exclude<MenuItem, 'sep'>
   type Level = { id: number; items: MenuItem[]; x: number; y: number; active: number }
 
-  const { x: ox, y: oy, items: root, search, up } = app.menu!
+  const menu = app.menu!
+  // `root` is the live (proxied) list: items appended after opening (Windows shell items) show up
+  const { x: ox, y: oy, items: root, search, up } = menu
   let nextId = 0
   let levels: Level[] = $state([{ id: nextId++, items: root, x: ox, y: oy, active: -1 }])
   const els: HTMLDivElement[] = []
@@ -24,19 +26,40 @@
 
   /** Every runnable item, submenus included, labelled with its path ("View › Details"). */
   const flatten = (items: MenuItem[], path = ''): Item[] =>
-    items.flatMap((it) => (it === 'sep' ? [] : it.items ? flatten(it.items, path + it.label + ' › ') : [{ ...it, label: path + it.label }]))
-  const all = search ? flatten(root) : []
+    items.flatMap((it) => (it === 'sep' || it.disabled ? [] : it.items ? flatten(it.items, path + it.label + ' › ') : [{ ...it, label: path + it.label }]))
+  const all = $derived(search ? flatten(root) : [])
+  const ranked = (v: string) =>
+    v ? all.map((it) => ({ it, s: fuzzy(v, it.label) })).filter((r) => r.s >= 0).sort((a, b) => b.s - a.s).map((r) => r.it) : root
 
   /** A query swaps the root list for the ranked flat list; level 0 keeps its id so the input keeps focus. */
   async function setQuery(v: string) {
     q = v
-    const items = v
-      ? all.map((it) => ({ it, s: fuzzy(v, it.label) })).filter((r) => r.s >= 0).sort((a, b) => b.s - a.s).map((r) => r.it)
-      : root
+    const items = ranked(v)
     levels = [Object.assign(levels[0], { items, active: v && items.length ? 0 : -1, x: ox, y: oy })]
     await tick()
     if (els[0]) fit(els[0], 0)
   }
+
+  // Items appended after opening: re-rank an active search keeping the highlighted item, and stay on screen
+  let seen = root.length
+  $effect(() => {
+    if (root.length === seen) return
+    seen = root.length
+    untrack(async () => {
+      const L = levels[0]
+      if (q) {
+        const cur = L.items[L.active]
+        const label = cur && cur !== 'sep' ? cur.label : null
+        L.items = ranked(q)
+        L.active = L.items.findIndex((it) => it !== 'sep' && it.label === label)
+        if (L.active < 0 && L.items.length) L.active = 0
+      }
+      await tick()
+      if (!els[0] || up) return
+      Object.assign(L, { x: ox, y: oy })
+      fit(els[0], 0)
+    })
+  })
 
   /** Highlight item i of level li and open its submenu, if it has one. */
   function activate(li: number, i: number, el?: HTMLElement | null) {
@@ -67,7 +90,7 @@
     L.y = y
   }
 
-  const selectable = (it: MenuItem) => it !== 'sep'
+  const selectable = (it: MenuItem) => it !== 'sep' && !it.disabled
 
   function onKey(e: KeyboardEvent) {
     const li = levels.length - 1
@@ -117,7 +140,10 @@
   onMount(() => {
     input?.focus()
     window.addEventListener('keydown', onKey, true)
-    return () => window.removeEventListener('keydown', onKey, true)
+    return () => {
+      window.removeEventListener('keydown', onKey, true)
+      menu.onclose?.()
+    }
   })
 </script>
 
@@ -141,12 +167,13 @@
           data-i={i}
           class:active={L.active === i}
           class:danger={it.danger}
+          disabled={it.disabled}
           onmousedown={(e) => search && e.preventDefault()}
-          onpointerenter={(e) => activate(li, i, e.currentTarget)}
+          onpointerenter={(e) => !it.disabled && activate(li, i, e.currentTarget)}
           onclick={(e) => (it.items ? activate(li, i, e.currentTarget) : choose(it))}
         >
           <span class="ic">
-            {#if isChecked(it)}<Glyph name="check" size={14} />{:else if it.icon}<Glyph name={it.icon} size={15} />{/if}
+            {#if isChecked(it)}<Glyph name="check" size={14} />{:else if it.icon}<Glyph name={it.icon} size={15} />{:else if it.img}<img src={it.img} alt="" />{/if}
           </span>
           <span class="lb">{it.label}</span>
           {#if it.hint}<kbd>{it.hint}</kbd>{/if}
@@ -187,6 +214,13 @@
   }
   button.active {
     background: var(--sel);
+  }
+  button:disabled {
+    color: var(--text3);
+  }
+  .ic img {
+    width: 16px;
+    height: 16px;
   }
   .ic {
     width: 18px;

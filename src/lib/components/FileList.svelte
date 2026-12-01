@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte'
-  import { api, fileSrc, type Entry } from '../api'
+  import { api, fileSrc, type Entry, type ShellItem } from '../api'
   import { formatCount, formatDate, formatSize, IMAGE_PREVIEW, kindOf, splitName } from '../format'
   import { t } from '../i18n.svelte'
   import { DRIVES, parent } from '../paths'
@@ -236,6 +236,36 @@
   const err = (x: unknown) => toast(String(x), 'error')
   const k = (id: string) => shortcutFor(id)
 
+  /** Append the Windows shell's own items to the menu just opened, once they load (about half a second). */
+  function addShellItems(paths: string[], background: boolean) {
+    const m = app.menu
+    if (!isWin || !m || !paths.length) return
+    const at = m.items.length
+    m.items.push('sep', { label: t('shellLoading'), disabled: true })
+    let token = 0
+    let invoking = false
+    // Once an item runs, its invoke sends the close: two separate commands could reach the worker out of order
+    m.onclose = () => {
+      if (token && !invoking) api.shellMenuClose(token)
+    }
+    const toItem = (s: ShellItem): MenuItem =>
+      s.sep ? 'sep'
+      : s.items.length ? { label: s.label, img: s.icon ?? undefined, items: s.items.map(toItem) }
+      : { label: s.label, img: s.icon ?? undefined, run: () => {
+          invoking = true
+          api.shellMenuInvoke(token, s.id).catch(err).finally(() => api.shellMenuClose(token))
+        } }
+    api.shellMenuItems(paths, background).then(
+      (r) => {
+        token = r.token
+        if (app.menu !== m) return api.shellMenuClose(token) // closed while loading
+        m.items.splice(at, 2, ...(r.items.length ? ['sep' as const, ...r.items.map(toItem)] : []))
+      },
+      // e.g. a selection spanning folders (search results): "More options" says why
+      () => app.menu === m && m.items.splice(at, 2),
+    )
+  }
+
   function rowMenu(e: MouseEvent, entry: Entry) {
     e.preventDefault()
     e.stopPropagation()
@@ -324,6 +354,7 @@
       ...more,
     )
     app.menu = { x: e.clientX, y: e.clientY, items, search: true }
+    addShellItems(targets(tab), false)
   }
 
   function sortItem(key: SortKey, label: Parameters<typeof t>[0]): MenuItem {
@@ -407,8 +438,10 @@
       { label: t('openTerminal'), icon: 'terminal', hint: k('openTerminal'), run: () => api.terminal(tab.path).catch(err) },
       { label: t('bookmarkAdd'), icon: 'star', hint: k('bookmarkAdd'), run: () => toggleBookmark(tab.path) },
       { label: t('copyPath'), icon: 'link', run: () => copyText(tab.path) },
+      ...(isWin ? ['sep', { label: t('moreOptions'), icon: 'dots', run: () => nativeMenu(tab, e.clientX, e.clientY, false, true) }] as MenuItem[] : []),
     ]
     app.menu = { x: e.clientX, y: e.clientY, items, search: true }
+    addShellItems([tab.path], true)
   }
 
   // ---------------------------------------------------------------- columns

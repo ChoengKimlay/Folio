@@ -312,7 +312,8 @@ export const app = $state({
   bulkRename: null as null | string[],
   /** search: the root menu gets a search row (file list menus only) */
   /** `up`: y is the anchor's top edge and the menu opens above it */
-  menu: null as null | { x: number; y: number; items: MenuItem[]; search?: boolean; up?: boolean },
+  /** `onclose`: runs once the menu is gone, however it closed */
+  menu: null as null | { x: number; y: number; items: MenuItem[]; search?: boolean; up?: boolean; onclose?: () => void },
   dialog: null as null | DialogState,
   drag: null as null | { paths: string[]; x: number; y: number; target: string | null; copy: boolean },
   /** Flash jump: hint label -> item, and the letters typed so far */
@@ -325,6 +326,10 @@ export type MenuItem =
       label: string
       hint?: string
       icon?: GlyphName
+      /** image URL shown in place of `icon` (Windows shell item icons) */
+      img?: string
+      /** shown greyed, can't be highlighted or chosen ("Loading…") */
+      disabled?: boolean
       run?: () => void
       danger?: boolean
       /** a function keeps the check mark live while the menu stays open */

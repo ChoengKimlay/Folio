@@ -320,12 +320,13 @@ export function duplicate(tb: Tab) {
   if (tb.path !== DRIVES && !tb.searchActive) transfer('copy', targets(tb), tb.path)
 }
 
-/** Explorer's own context menu for the selection, at a client point in CSS px. Windows only. */
-export function nativeMenu(tb: Tab, x: number, y: number, extended = false) {
-  const p = targets(tb)
+/** Explorer's own context menu for the selection (`background`: for the folder's empty space),
+ *  at a client point in CSS px. Windows only. */
+export function nativeMenu(tb: Tab, x: number, y: number, extended = false, background = false) {
+  const p = background ? [tb.path] : targets(tb)
   if (!p.length || !isWin || tb.path === TRASH) return
   const r = window.devicePixelRatio || 1
-  api.shellMenu(p, Math.round(x * r), Math.round(y * r), extended).catch(errToast)
+  api.shellMenu(p, Math.round(x * r), Math.round(y * r), extended, background).catch(errToast)
 }
 
 function nativeMenuAtFocus() {

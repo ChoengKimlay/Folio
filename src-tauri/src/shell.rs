@@ -1,10 +1,14 @@
 //! Windows shell integration: the native Explorer context menu and native file icons.
 
 use base64::Engine;
+use serde::Serialize;
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::path::Path;
-use windows::core::{Interface, HSTRING, PCSTR, PCWSTR};
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender, TryRecvError};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+use windows::core::{w, Interface, HSTRING, PCSTR, PCWSTR, PSTR, PWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, SIZE, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     ClientToScreen, CreateCompatibleDC, DeleteDC, DeleteObject, GetDIBits, GetObjectW, BITMAP, BITMAPINFO,
@@ -19,15 +23,19 @@ use windows::Win32::System::Com::{CoInitializeEx, CoTaskMemFree, CoUninitialize,
 use windows::Win32::UI::Controls::{IImageList, ILD_TRANSPARENT};
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::{
-    DefSubclassProc, ILFindLastID, IContextMenu, IContextMenu3, IShellFolder, IShellItemImageFactory,
-    RemoveWindowSubclass, SHBindToParent, SHCreateItemFromParsingName, SHGetFileInfoW, SHGetImageList,
-    SHParseDisplayName, SetWindowSubclass, CMF_EXPLORE, CMF_EXTENDEDVERBS, CMF_NORMAL, CMINVOKECOMMANDINFO,
-    CMINVOKECOMMANDINFOEX, CMIC_MASK_PTINVOKE, SHFILEINFOW, SHGFI_SYSICONINDEX, SHGFI_USEFILEATTRIBUTES,
+    DefSubclassProc, ILFindLastID, IContextMenu, IContextMenu2, IContextMenu3, IShellFolder, IShellItemImageFactory,
+    RemoveWindowSubclass, SHBindToParent, SHCreateItemFromParsingName, SHGetDesktopFolder, SHGetFileInfoW,
+    SHGetImageList, SHParseDisplayName, SetWindowSubclass, CMF_EXPLORE, CMF_EXTENDEDVERBS, CMF_NORMAL,
+    CMINVOKECOMMANDINFO, CMINVOKECOMMANDINFOEX, CMIC_MASK_PTINVOKE, GCS_VERBW, SHFILEINFOW, SHGFI_SYSICONINDEX, SHGFI_USEFILEATTRIBUTES,
     SHIL_EXTRALARGE, SIIGBF_RESIZETOFIT, SIIGBF_THUMBNAILONLY,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreatePopupMenu, DestroyIcon, DestroyMenu, GetIconInfo, TrackPopupMenuEx, ICONINFO, SW_SHOWNORMAL,
-    TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_DRAWITEM, WM_INITMENUPOPUP, WM_MEASUREITEM, WM_MENUCHAR,
+    CreatePopupMenu, CreateWindowExW, DestroyIcon, DestroyMenu, DestroyWindow, DispatchMessageW, GetIconInfo,
+    GetMenuInfo, GetMenuItemCount, GetMenuItemInfoW, GetMessageW, PeekMessageW, PostMessageW,
+    TrackPopupMenuEx, TranslateMessage, HMENU, ICONINFO, MENUINFO, MENUITEMINFOW, MFS_DISABLED, MFT_SEPARATOR,
+    MIIM_BITMAP, MIIM_CHECKMARKS, MIIM_FTYPE, MIIM_ID, MIIM_STATE, MIIM_STRING, MIIM_SUBMENU, MIM_STYLE,
+    MNS_CHECKORBMP, MSG, PM_REMOVE, SW_SHOWNORMAL, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_APP, WM_DRAWITEM,
+    WM_INITMENUPOPUP, WM_MEASUREITEM, WM_MENUCHAR, WS_OVERLAPPED,
 };
 
 type R<T> = Result<T, String>;
@@ -39,10 +47,11 @@ fn es<E: std::fmt::Display>(e: E) -> String {
 
 // ---------------------------------------------------------------- context menu
 
-/// Show Explorer's context menu for `paths` at client position (x, y) in physical pixels.
+/// Show Explorer's context menu for `paths` at client position (x, y) in physical pixels;
+/// `background`: the menu for empty space in the folder `paths[0]`.
 /// Runs on the main thread: the menu needs the window's message loop.
 #[tauri::command]
-pub async fn shell_menu(window: tauri::WebviewWindow, paths: Vec<String>, x: i32, y: i32, extended: bool) -> R<()> {
+pub async fn shell_menu(window: tauri::WebviewWindow, paths: Vec<String>, x: i32, y: i32, extended: bool, background: bool) -> R<()> {
     if paths.is_empty() {
         return Ok(());
     }
@@ -50,7 +59,7 @@ pub async fn shell_menu(window: tauri::WebviewWindow, paths: Vec<String>, x: i32
     let (tx, rx) = std::sync::mpsc::channel();
     window
         .run_on_main_thread(move || {
-            let r = unsafe { show_menu(HWND(hwnd as *mut c_void), &paths, x, y, extended) };
+            let r = unsafe { show_menu(HWND(hwnd as *mut c_void), &paths, x, y, extended, background) };
             let _ = tx.send(r);
         })
         .map_err(es)?;
@@ -66,10 +75,11 @@ impl Drop for Pidls {
     }
 }
 
-unsafe fn show_menu(hwnd: HWND, paths: &[String], x: i32, y: i32, extended: bool) -> R<()> {
-    let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED); // already STA on the main thread; harmless
+/// The shell's IContextMenu for `paths`, which must share one folder, or with `background` for
+/// empty space in the folder `paths[0]` (via CreateViewObject, as Explorer's folder view does).
+unsafe fn context_menu(hwnd: HWND, paths: &[String], background: bool) -> R<IContextMenu> {
     // IShellFolder::GetUIObjectOf needs items that share one parent folder
-    let first_parent = Path::new(&paths[0]).parent().map(Path::to_path_buf);
+    let first_parent = paths.first().and_then(|p| Path::new(p).parent()).map(Path::to_path_buf);
     let mut pidls = Pidls(Vec::new());
     for p in paths.iter().filter(|p| Path::new(p).parent().map(Path::to_path_buf) == first_parent) {
         let mut pidl = std::ptr::null_mut();
@@ -80,9 +90,19 @@ unsafe fn show_menu(hwnd: HWND, paths: &[String], x: i32, y: i32, extended: bool
         // Acting on part of the selection would surprise (think "Delete")
         return Err("Select items from one folder to show more options".into());
     }
-    let folder: IShellFolder = SHBindToParent(pidls.0[0], None).map_err(es)?;
+    let Some(&first) = pidls.0.first() else { return Err("Nothing selected".into()) };
+    if background {
+        let folder: IShellFolder = SHGetDesktopFolder().map_err(es)?.BindToObject(first, None).map_err(es)?;
+        return folder.CreateViewObject(hwnd).map_err(es);
+    }
+    let folder: IShellFolder = SHBindToParent(first, None).map_err(es)?;
     let children: Vec<*const ITEMIDLIST> = pidls.0.iter().map(|p| ILFindLastID(*p) as *const ITEMIDLIST).collect();
-    let cm: IContextMenu = folder.GetUIObjectOf(hwnd, &children, None).map_err(es)?;
+    folder.GetUIObjectOf(hwnd, &children, None).map_err(es)
+}
+
+unsafe fn show_menu(hwnd: HWND, paths: &[String], x: i32, y: i32, extended: bool, background: bool) -> R<()> {
+    let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED); // already STA on the main thread; harmless
+    let cm = context_menu(hwnd, paths, background)?;
 
     let menu = CreatePopupMenu().map_err(es)?;
     let flags = CMF_NORMAL | CMF_EXPLORE | if extended { CMF_EXTENDEDVERBS } else { 0 };
@@ -133,6 +153,450 @@ unsafe extern "system" fn menu_subclass(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
         }
     }
     DefSubclassProc(hwnd, msg, wp, lp)
+}
+
+// ---------------------------------------------------------------- inline shell items
+//
+// Folio's own context menu lists the shell's items as data. One STA worker thread owns every listed
+// IContextMenu until Folio's menu closes, so an item can be invoked by id later. Commands never make
+// the main thread wait on the worker: InvokeCommand deadlocks unless the owner window's thread pumps.
+
+#[derive(Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ShellItem {
+    id: u32,
+    label: String,
+    verb: Option<String>,
+    /// PNG data URL
+    icon: Option<String>,
+    sep: bool,
+    items: Vec<ShellItem>,
+    /// placeholders ("Searching for devices..."): never shown, so never sent
+    #[serde(skip)]
+    disabled: bool,
+    #[serde(skip)]
+    sub: bool,
+    /// MNS_CHECKORBMP on the submenu before its init: only "Send to" has it on Windows 11
+    #[serde(skip)]
+    send_to_style: bool,
+}
+
+#[derive(Serialize)]
+pub struct ShellMenu {
+    token: u64,
+    items: Vec<ShellItem>,
+    /// debug builds: menus the worker still held when this one was listed; 0 when every close arrived
+    #[cfg(debug_assertions)]
+    held: usize,
+}
+
+/// Shell verbs never shown inline: they bypass Folio's own Recycle Bin, conflict and rename flows,
+/// or duplicate its items. "Send to" has no verb and is caught in `prune`. All stay in "More options".
+const BLOCKED_VERBS: &[&str] = &[
+    "open", "cut", "copy", "paste", "pastelink", "delete", "rename", "link", "new", "newfolder", "newlink", "copyto",
+    "moveto", "format",
+];
+
+fn blocked(verb: &str) -> bool {
+    BLOCKED_VERBS.iter().any(|b| b.eq_ignore_ascii_case(verb))
+}
+
+/// "Se&nd to\tCtrl+N" -> "Send to": drop '&' mnemonics ('&&' is a literal '&') and the shortcut text.
+fn clean(s: &str) -> String {
+    let s = s.split('\t').next().unwrap_or("");
+    let mut out = String::new();
+    let mut it = s.chars().peekable();
+    while let Some(c) = it.next() {
+        if c != '&' {
+            out.push(c);
+        } else if it.next_if_eq(&'&').is_some() {
+            out.push('&');
+        }
+    }
+    out
+}
+
+/// What Folio shows of a shell menu: no placeholders or text-less (owner-drawn) items, no blocked
+/// verbs, no "Send to" or "New", no empty submenus, no stray separators.
+fn prune(items: Vec<ShellItem>) -> Vec<ShellItem> {
+    let is_blocked = |it: &ShellItem| it.verb.as_deref().is_some_and(blocked);
+    let mut out: Vec<ShellItem> = Vec::new();
+    for mut it in items {
+        if it.sep {
+            if out.last().is_some_and(|l| !l.sep) {
+                out.push(it);
+            }
+            continue;
+        }
+        // a leaf outside the id range given to QueryContextMenu can't be invoked by id
+        let stray = !it.sub && !(FIRST..=LAST).contains(&it.id);
+        if it.disabled || it.label.is_empty() || stray || is_blocked(&it) {
+            continue;
+        }
+        if it.sub {
+            // "Send to": its menu style, or failing that (the style is undocumented) nothing in it has a verb.
+            // Dropping a harmless verbless submenu too is fine: "More options" still has it.
+            let send_to = it.send_to_style || (it.verb.is_none() && it.items.iter().all(|c| c.verb.is_none()));
+            // "New" (and anything else holding a blocked verb) goes whole
+            if send_to || it.items.iter().any(is_blocked) {
+                continue;
+            }
+            it.items = prune(std::mem::take(&mut it.items));
+            if it.items.is_empty() {
+                continue;
+            }
+        }
+        out.push(it);
+    }
+    if out.last().is_some_and(|l| l.sep) {
+        out.pop();
+    }
+    out
+}
+
+/// Ids the UI may invoke: the leaves that survived `prune`. The worker refuses any other id.
+fn leaf_ids(items: &[ShellItem], out: &mut Vec<u32>) {
+    for it in items {
+        if it.sub {
+            leaf_ids(&it.items, out);
+        } else if !it.sep {
+            out.push(it.id);
+        }
+    }
+}
+
+const FIRST: u32 = 1;
+const LAST: u32 = 0x7FFF;
+const WM_WAKE: u32 = WM_APP + 1;
+/// A listing slower than this means a shell extension hung the worker
+const LIST_TIMEOUT: Duration = Duration::from_secs(5);
+/// Async submenu fillers ("Send to", "Include in library") post back to the thread: pump this long
+const PUMP: Duration = Duration::from_millis(300);
+/// Menus kept alive at once; a new listing evicts the oldest (backstop for a close that never came)
+const MAX_HELD: usize = 2;
+const EXPIRED: &str = "This menu has expired";
+
+enum Req {
+    List { paths: Vec<String>, background: bool, reply: Sender<R<ShellMenu>> },
+    Invoke { token: u64, id: u32, owner: isize, reply: Sender<R<()>> },
+    Close { token: u64 },
+}
+
+struct Worker {
+    tx: Sender<Req>,
+    /// its hidden window: a posted WM_WAKE makes the worker read the channel
+    hwnd: isize,
+}
+
+static WORKER: Mutex<Option<Worker>> = Mutex::new(None);
+
+impl Worker {
+    fn start() -> R<Worker> {
+        let (tx, rx) = channel();
+        let (ready_tx, ready_rx) = channel();
+        std::thread::Builder::new()
+            .name("shell-menu".into())
+            .spawn(move || unsafe { worker_main(rx, ready_tx) })
+            .map_err(es)?;
+        let hwnd = ready_rx.recv().map_err(es)??;
+        Ok(Worker { tx, hwnd })
+    }
+}
+
+fn wake(hwnd: isize) {
+    let _ = unsafe { PostMessageW(Some(HWND(hwnd as *mut c_void)), WM_WAKE, WPARAM(0), LPARAM(0)) };
+}
+
+/// Queue a request for the worker; `start` starts one when none is running.
+fn send(req: Req, start: bool) -> R<()> {
+    let mut w = WORKER.lock().map_err(es)?;
+    if w.is_none() && start {
+        *w = Some(Worker::start()?);
+    }
+    let Some(wk) = w.as_ref() else { return Err(EXPIRED.into()) };
+    wk.tx.send(req).map_err(es)?;
+    wake(wk.hwnd);
+    Ok(())
+}
+
+/// A shell extension hung the worker: forget it, so the next listing starts a fresh one. If the stuck
+/// thread ever returns, it finds its channel closed and cleans up; until then it is leaked.
+fn abandon() {
+    if let Ok(mut w) = WORKER.lock() {
+        if let Some(Worker { tx, hwnd }) = w.take() {
+            drop(tx);
+            wake(hwnd);
+        }
+    }
+}
+
+struct Held {
+    token: u64,
+    cm: IContextMenu,
+    menu: HMENU,
+    ids: Vec<u32>,
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = DestroyMenu(self.menu);
+        }
+    }
+}
+
+unsafe fn worker_main(rx: Receiver<Req>, ready: Sender<R<isize>>) {
+    let com = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+    // Hidden, never shown: owner of the shell objects and target of WM_WAKE
+    let hwnd = match CreateWindowExW(Default::default(), w!("STATIC"), w!("folio-shell-menu"), WS_OVERLAPPED, 0, 0, 0, 0, None, None, None, None) {
+        Ok(h) => h,
+        Err(e) => {
+            let _ = ready.send(Err(es(e)));
+            if com.is_ok() {
+                CoUninitialize();
+            }
+            return;
+        }
+    };
+    let _ = ready.send(Ok(hwnd.0 as isize));
+    let mut held: Vec<Held> = Vec::new();
+    let mut next = 1u64;
+    let mut msg = MSG::default();
+    'run: while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
+        if msg.message != WM_WAKE {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+            continue;
+        }
+        // Read until empty: wakes get swallowed by the submenu pump and by modal loops inside InvokeCommand
+        loop {
+            let req = match rx.try_recv() {
+                Ok(r) => r,
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => break 'run,
+            };
+            match req {
+                Req::List { paths, background, reply } => {
+                    #[cfg(debug_assertions)]
+                    let open = held.len();
+                    let r = list(hwnd, &paths, background).map(|(cm, menu, items)| {
+                        let mut ids = Vec::new();
+                        leaf_ids(&items, &mut ids);
+                        if held.len() >= MAX_HELD {
+                            held.remove(0);
+                        }
+                        let token = next;
+                        next += 1;
+                        held.push(Held { token, cm, menu, ids });
+                        ShellMenu {
+                            token,
+                            items,
+                            #[cfg(debug_assertions)]
+                            held: open,
+                        }
+                    });
+                    let _ = reply.send(r);
+                }
+                Req::Invoke { token, id, owner, reply } => {
+                    let r = match held.iter().find(|h| h.token == token) {
+                        Some(h) if h.ids.contains(&id) => invoke(&h.cm, id, HWND(owner as *mut c_void)),
+                        Some(_) => Err("This item isn't available here".into()),
+                        None => Err(EXPIRED.into()),
+                    };
+                    let _ = reply.send(r);
+                }
+                Req::Close { token } => held.retain(|h| h.token != token),
+            }
+        }
+    }
+    held.clear(); // menus and COM objects go before COM does
+    let _ = DestroyWindow(hwnd);
+    if com.is_ok() {
+        CoUninitialize();
+    }
+}
+
+/// Build the shell menu, fill its submenus, read it. Returns the menu to keep alive with its items.
+unsafe fn list(hwnd: HWND, paths: &[String], background: bool) -> R<(IContextMenu, HMENU, Vec<ShellItem>)> {
+    let cm = context_menu(hwnd, paths, background)?;
+    let menu = CreatePopupMenu().map_err(es)?;
+    let hr = cm.QueryContextMenu(menu, 0, FIRST, LAST, CMF_NORMAL | CMF_EXPLORE);
+    if hr.is_err() {
+        let _ = DestroyMenu(menu);
+        return Err(es(hr.message()));
+    }
+    let cm3: Option<IContextMenu3> = cm.cast().ok();
+    let cm2: Option<IContextMenu2> = cm.cast().ok();
+    let mut send_to = Vec::new();
+    if init_submenus(&cm, cm3.as_ref(), cm2.as_ref(), menu, &mut send_to) {
+        pump(PUMP);
+    }
+    let items = prune(walk(&cm, menu, &send_to));
+    Ok((cm, menu, items))
+}
+
+/// Send each submenu the WM_INITMENUPOPUP it gets when opened, which fills lazy ones ("Open with",
+/// "New") without showing anything. True if any was sent. Collects the submenus that already had
+/// MNS_CHECKORBMP: before this init only "Send to" has it; the init gives it to every submenu.
+unsafe fn init_submenus(cm: &IContextMenu, cm3: Option<&IContextMenu3>, cm2: Option<&IContextMenu2>, menu: HMENU, send_to: &mut Vec<isize>) -> bool {
+    let mut any = false;
+    for i in 0..GetMenuItemCount(Some(menu)).max(0) {
+        let mut mii = MENUITEMINFOW { cbSize: std::mem::size_of::<MENUITEMINFOW>() as u32, fMask: MIIM_ID | MIIM_SUBMENU, ..Default::default() };
+        if GetMenuItemInfoW(menu, i as u32, true, &mut mii).is_err() || mii.hSubMenu.is_invalid() {
+            continue;
+        }
+        let sub = mii.hSubMenu;
+        let mut mi = MENUINFO { cbSize: std::mem::size_of::<MENUINFO>() as u32, fMask: MIM_STYLE, ..Default::default() };
+        if GetMenuInfo(sub, &mut mi).is_ok() && (mi.dwStyle & MNS_CHECKORBMP).0 != 0 {
+            send_to.push(sub.0 as isize);
+            continue;
+        }
+        // Left unfilled, a submenu without a verb keeps only verbless placeholders and `prune` drops
+        // it. Filling those can block: "Cast to Device" searched the network for 9 s here.
+        if verb(cm, mii.wID).is_none() {
+            continue;
+        }
+        let (wp, lp) = (WPARAM(sub.0 as usize), LPARAM(i as isize));
+        if let Some(c) = cm3 {
+            let mut res = LRESULT(0);
+            let _ = c.HandleMenuMsg2(WM_INITMENUPOPUP, wp, lp, Some(&mut res));
+        } else if let Some(c) = cm2 {
+            let _ = c.HandleMenuMsg(WM_INITMENUPOPUP, wp, lp);
+        }
+        init_submenus(cm, cm3, cm2, sub, send_to);
+        any = true;
+    }
+    any
+}
+
+/// Let async submenu fillers post back. A WM_WAKE dispatched here is harmless: the worker's
+/// loop keeps reading the channel until it is empty.
+unsafe fn pump(d: Duration) {
+    let end = Instant::now() + d;
+    let mut msg = MSG::default();
+    while Instant::now() < end {
+        while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+unsafe fn walk(cm: &IContextMenu, menu: HMENU, send_to: &[isize]) -> Vec<ShellItem> {
+    let mut out = Vec::new();
+    for i in 0..GetMenuItemCount(Some(menu)).max(0) {
+        let mut buf = [0u16; 512];
+        let mut mii = MENUITEMINFOW {
+            cbSize: std::mem::size_of::<MENUITEMINFOW>() as u32,
+            fMask: MIIM_FTYPE | MIIM_ID | MIIM_STRING | MIIM_SUBMENU | MIIM_STATE | MIIM_BITMAP | MIIM_CHECKMARKS,
+            dwTypeData: PWSTR(buf.as_mut_ptr()),
+            cch: buf.len() as u32 - 1,
+            ..Default::default()
+        };
+        if GetMenuItemInfoW(menu, i as u32, true, &mut mii).is_err() {
+            continue;
+        }
+        let sub = !mii.hSubMenu.is_invalid();
+        let mut it = ShellItem {
+            id: mii.wID,
+            label: clean(&String::from_utf16_lossy(&buf[..(mii.cch as usize).min(buf.len())])),
+            sep: (mii.fType & MFT_SEPARATOR).0 != 0,
+            disabled: (mii.fState & MFS_DISABLED).0 != 0,
+            sub,
+            ..Default::default()
+        };
+        if !it.sep {
+            it.verb = verb(cm, mii.wID);
+            // Defender, Share and a few others set the checkmark bitmap instead
+            it.icon = icon_url(mii.hbmpItem).or_else(|| icon_url(mii.hbmpUnchecked));
+        }
+        if sub {
+            it.send_to_style = send_to.contains(&(mii.hSubMenu.0 as isize));
+            it.items = walk(cm, mii.hSubMenu, send_to);
+        }
+        out.push(it);
+    }
+    out
+}
+
+/// The item's canonical verb ("open", "delete", "copyaspath"), when its handler gives one.
+unsafe fn verb(cm: &IContextMenu, id: u32) -> Option<String> {
+    if !(FIRST..=LAST).contains(&id) {
+        return None;
+    }
+    let mut vb = [0u16; 256];
+    cm.GetCommandString((id - FIRST) as usize, GCS_VERBW, None, PSTR(vb.as_mut_ptr() as *mut u8), vb.len() as u32).ok()?;
+    let len = vb.iter().position(|&c| c == 0).unwrap_or(vb.len());
+    (len > 0).then(|| String::from_utf16_lossy(&vb[..len]))
+}
+
+/// A menu item's bitmap as a PNG data URL. The bitmap belongs to the item's handler: never freed here.
+unsafe fn icon_url(b: HBITMAP) -> Option<String> {
+    // null, HBMMENU_CALLBACK (-1) and the HBMMENU_* system glyphs (1..=11) aren't real bitmaps
+    if (-1..=11).contains(&(b.0 as isize)) {
+        return None;
+    }
+    let png = bitmap_png(b, 64)?;
+    Some(format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(png)))
+}
+
+unsafe fn invoke(cm: &IContextMenu, id: u32, owner: HWND) -> R<()> {
+    let verb = (id - FIRST) as usize; // MAKEINTRESOURCE(id - idCmdFirst)
+    let info = CMINVOKECOMMANDINFOEX {
+        cbSize: std::mem::size_of::<CMINVOKECOMMANDINFOEX>() as u32,
+        fMask: CMIC_MASK_UNICODE,
+        hwnd: owner,
+        lpVerb: PCSTR(verb as *const u8),
+        lpVerbW: PCWSTR(verb as *const u16),
+        nShow: SW_SHOWNORMAL.0,
+        ..Default::default()
+    };
+    cm.InvokeCommand(&info as *const _ as *const CMINVOKECOMMANDINFO).map_err(es)
+}
+
+/// The shell's own items for `paths` (one folder), or with `background` for empty space in the folder
+/// `paths[0]`, minus the verbs Folio handles itself. Send `shell_menu_close` when the menu closes.
+#[tauri::command]
+pub async fn shell_menu_items(paths: Vec<String>, background: bool) -> R<ShellMenu> {
+    if paths.is_empty() {
+        return Err("Nothing selected".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let (tx, rx) = channel();
+        send(Req::List { paths, background, reply: tx }, true)?;
+        match rx.recv_timeout(LIST_TIMEOUT) {
+            Ok(r) => r,
+            Err(RecvTimeoutError::Timeout) => {
+                abandon();
+                Err("The shell menu didn't respond".into())
+            }
+            Err(e) => Err(es(e)),
+        }
+    })
+    .await
+    .map_err(es)?
+}
+
+/// Run item `id` of a listed menu; its windows are owned by Folio's window.
+#[tauri::command]
+pub async fn shell_menu_invoke(window: tauri::WebviewWindow, token: u64, id: u32) -> R<()> {
+    let owner = window.hwnd().map_err(es)?.0 as isize; // HWND isn't Send
+    tauri::async_runtime::spawn_blocking(move || {
+        let (tx, rx) = channel();
+        send(Req::Invoke { token, id, owner, reply: tx }, false)?;
+        // no timeout: an item may wait on its own dialog ("Open with › Choose another app")
+        rx.recv().map_err(|_| EXPIRED.to_string())?
+    })
+    .await
+    .map_err(es)?
+}
+
+/// Release a listed menu. Unknown or already released tokens are fine.
+#[tauri::command]
+pub async fn shell_menu_close(token: u64) -> R<()> {
+    let _ = send(Req::Close { token }, false);
+    Ok(())
 }
 
 // ---------------------------------------------------------------- icons
@@ -285,15 +749,21 @@ unsafe fn thumb_png(path: &str, size: u32, is_dir: bool) -> Option<Vec<u8>> {
     let factory: IShellItemImageFactory = SHCreateItemFromParsingName(&HSTRING::from(path), None).ok()?;
     let side = size.min(1024) as i32;
     let bmp = factory.GetImage(SIZE { cx: side, cy: side }, flags).ok()?;
+    // a handler that ignores the size anyway: skip it rather than ship megabytes
+    let png = bitmap_png(bmp, side * 2);
+    let _ = DeleteObject(HGDIOBJ(bmp.0));
+    png
+}
+
+/// A 32-bit HBITMAP of at most `max` px a side as PNG. The caller still owns `bmp`.
+unsafe fn bitmap_png(bmp: HBITMAP, max: i32) -> Option<Vec<u8>> {
     let mut bm = BITMAP::default();
     GetObjectW(HGDIOBJ(bmp.0), std::mem::size_of::<BITMAP>() as i32, Some(&mut bm as *mut _ as *mut c_void));
     let (w, h) = (bm.bmWidth, bm.bmHeight.abs());
+    let fits = w > 0 && h > 0 && w <= max && h <= max;
     let dc = CreateCompatibleDC(None);
-    // a handler that ignores the size anyway: skip it rather than ship megabytes
-    let fits = w > 0 && h > 0 && w <= side * 2 && h <= side * 2;
     let px = if fits { bitmap_bits(dc, bmp, w, h) } else { None };
     let _ = DeleteDC(dc);
-    let _ = DeleteObject(HGDIOBJ(bmp.0));
     let mut px = px?;
     // Bitmaps without an alpha channel come back all-zero alpha: they are opaque
     if px.chunks_exact(4).all(|p| p[3] == 0) {
@@ -395,6 +865,97 @@ mod tests {
     }
 
     #[test]
+    fn labels_lose_mnemonics_and_shortcut_text() {
+        assert_eq!(clean("Se&nd to"), "Send to");
+        assert_eq!(clean("Tom && Jerry"), "Tom & Jerry");
+        assert_eq!(clean("&Open\tCtrl+O"), "Open");
+        assert_eq!(clean("trailing&"), "trailing");
+        assert_eq!(clean("ផ្ញើ&ទៅ"), "ផ្ញើទៅ");
+    }
+
+    fn leaf(id: u32, label: &str, verb: Option<&str>) -> ShellItem {
+        ShellItem { id, label: label.into(), verb: verb.map(Into::into), ..Default::default() }
+    }
+    fn sep() -> ShellItem {
+        ShellItem { sep: true, ..Default::default() }
+    }
+    fn sub(label: &str, verb: Option<&str>, items: Vec<ShellItem>) -> ShellItem {
+        ShellItem { label: label.into(), verb: verb.map(Into::into), sub: true, items, ..Default::default() }
+    }
+    fn labels(v: &[ShellItem]) -> Vec<String> {
+        v.iter().map(|i| if i.sep { "--".into() } else { i.label.clone() }).collect()
+    }
+
+    #[test]
+    fn verbs_that_bypass_folio_are_dropped_in_any_case() {
+        for v in ["open", "Open", "cut", "copy", "COPY", "paste", "pastelink", "delete", "Delete", "rename", "link", "New", "NewFolder", "newlink", "copyto", "moveto", "format"] {
+            assert!(blocked(v), "{v} should be blocked");
+        }
+        for v in ["copyaspath", "properties", "openas", "Print", "Edit", "WinRAR_AddTo", "runas", "pintohome", "{DB6BACB1-FC31-4B28-9C53-7240A4F98404}"] {
+            assert!(!blocked(v), "{v} should be kept");
+        }
+    }
+
+    #[test]
+    fn prune_keeps_harmless_items_and_tidies_separators() {
+        let mut disabled = leaf(9, "Searching for devices...", None);
+        disabled.disabled = true;
+        let items = vec![
+            sep(),
+            leaf(147, "Open", Some("open")),
+            leaf(148, "Edit", Some("Edit")),
+            sep(),
+            sub("Open with", Some("openas"), vec![leaf(104, "Notepad", None), sep(), leaf(102, "Choose another app", Some("openas"))]),
+            sub("Cast to Device", None, vec![disabled]),
+            sep(),
+            sep(),
+            leaf(78, "Copy as path", Some("copyaspath")),
+            leaf(90, "", None), // no text: owner-drawn
+            leaf(0, "Outside the command range", None), // not invokable by id
+            sep(),
+            leaf(25, "Cut", Some("cut")),
+            leaf(26, "Copy", Some("copy")),
+            sep(),
+            leaf(18, "Delete", Some("delete")),
+            sep(),
+        ];
+        let out = prune(items);
+        assert_eq!(labels(&out), ["Edit", "--", "Open with", "--", "Copy as path"]);
+        assert_eq!(labels(&out[2].items), ["Notepad", "--", "Choose another app"]);
+    }
+
+    #[test]
+    fn prune_drops_send_to_and_new_submenus() {
+        let send_to = || vec![leaf(29, "Bluetooth device", None), leaf(31, "Desktop (create shortcut)", None)];
+        // marked by its menu style, even when an id clash hands it a leaf's verb
+        let mut styled = sub("Send to", Some("openas"), send_to());
+        styled.send_to_style = true;
+        // unmarked, but neither it nor any child has a verb
+        let verbless = sub("ផ្ញើទៅ", None, send_to());
+        // New: its own verb, or any blocked child
+        let new = sub("New", Some("New"), vec![leaf(19, "Folder", Some("NewFolder")), leaf(34, "Text Document", Some(".txt"))]);
+        let new_clash = sub("New", Some("AnyCode"), vec![leaf(19, "Folder", Some("NewFolder"))]);
+        // a submenu that fills to nothing
+        let empty = sub("ArmouryCrate", Some("GameLibrary"), vec![]);
+        let keep = sub("MEGA", Some("{F9E3E837-B080-4BB1-A508-632CC3E751B7}"), vec![leaf(162, "Upload to MEGA", None)]);
+        let out = prune(vec![styled, verbless, new, new_clash, empty, keep, leaf(20, "Properties", Some("properties"))]);
+        assert_eq!(labels(&out), ["MEGA", "Properties"]);
+    }
+
+    #[test]
+    fn invokable_ids_are_the_kept_leaves_only() {
+        let out = prune(vec![
+            leaf(18, "Delete", Some("delete")),
+            sub("Open with", Some("openas"), vec![leaf(104, "Notepad", None), leaf(102, "Choose another app", Some("openas"))]),
+            leaf(78, "Copy as path", Some("copyaspath")),
+        ]);
+        let mut ids = Vec::new();
+        leaf_ids(&out, &mut ids);
+        ids.sort();
+        assert_eq!(ids, [78, 102, 104]);
+    }
+
+    #[test]
     fn placeholders_and_linked_folders_are_skipped() {
         let (dir, rp) = (FILE_ATTRIBUTE_DIRECTORY.0, FILE_ATTRIBUTE_REPARSE_POINT.0);
         assert!(!may_download(FILE_ATTRIBUTE_NORMAL.0));
@@ -406,3 +967,6 @@ mod tests {
         assert!(may_download(FILE_ATTRIBUTE_OFFLINE.0));
     }
 }
+
+
+
