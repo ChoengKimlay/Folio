@@ -1,17 +1,76 @@
 <script lang="ts">
-  import { formatSize } from '../format'
+  import { onMount } from 'svelte'
+  import { formatSize, makeMatcher } from '../format'
   import { t, type Key } from '../i18n.svelte'
-  import { DRIVES, TRASH, driveTitle, isWin, samePath } from '../paths'
-  import { activeTab, addTab, app, bookmarks, navigate, prompt, settings, sys, type MenuItem } from '../store.svelte'
+  import { DRIVES, TRASH, basename, driveTitle, isWin, samePath } from '../paths'
+  import {
+    activeTab, addTab, app, bookmarks, navigate, prompt, rankedRecents, removeRecent, settings, sys, toggleBookmark, ui, type MenuItem,
+  } from '../store.svelte'
   import Glyph from './Glyph.svelte'
   import Icon from './Icon.svelte'
   import FolderTree from './FolderTree.svelte'
 
   const current = $derived(activeTab()?.path ?? '')
 
+  // Filter box: narrows every group; closed groups show open while it has text
+  let q = $state('')
+  let filterEl: HTMLInputElement | undefined = $state()
+  const m = $derived(makeMatcher(q))
+  const keep = (label: string) => !m || m(label)
+  const open = (id: string) => !!m || !settings.sideClosed.includes(id)
+  function toggle(id: string) {
+    settings.sideClosed = settings.sideClosed.includes(id) ? settings.sideClosed.filter((x) => x !== id) : [...settings.sideClosed, id]
+  }
+
+  const label = (p: string) => basename(p) || p
+  const recents = $derived(rankedRecents().slice(0, 10).filter((p) => keep(label(p))))
+  // keep each bookmark's index into `bookmarks` for the menu and drag-reorder
+  const marks = $derived(bookmarks.map((b, i) => ({ ...b, i })).filter((b) => keep(b.name)))
+  const drives = $derived(sys.drives.filter((d) => keep(driveTitle(d))))
+  const places = $derived(
+    [{ key: 'thisPC', path: DRIVES }, ...sys.places, ...(isWin ? [{ key: 'recycleBin', path: TRASH }] : [])].filter((p) => keep(t(p.key as Key))),
+  )
+
+  function filterKey(e: KeyboardEvent) {
+    if (e.key === 'Enter') {
+      e.preventDefault()
+      const first = [
+        ...(open('recents') ? recents : []),
+        ...(open('bookmarks') ? marks.map((b) => b.path) : []),
+        ...(open('storage') ? drives.map((d) => d.path) : []),
+        ...(open('places') ? places.map((p) => p.path) : []),
+      ][0]
+      if (first) navigate(activeTab(), first)
+    } else if (e.key === 'Escape') {
+      e.preventDefault()
+      q = ''
+      ui.focusList[app.activePane]()
+    }
+  }
+
+  onMount(() => {
+    ui.focusSideFilter = () => {
+      filterEl?.focus()
+      filterEl?.select()
+    }
+  })
+
   function go(path: string, e: MouseEvent) {
     if (e.button === 1 || e.ctrlKey) addTab(app.activePane, path)
     else navigate(activeTab(), path)
+  }
+
+  function recentMenu(e: MouseEvent, path: string) {
+    e.preventDefault()
+    const marked = bookmarks.some((b) => samePath(b.path, path))
+    const items: MenuItem[] = [
+      { label: t('open'), run: () => navigate(activeTab(), path) },
+      { label: t('openNewTab'), run: () => addTab(app.activePane, path) },
+      { label: t(marked ? 'bookmarkRemove' : 'bookmarkAdd'), icon: 'star', run: () => toggleBookmark(path) },
+      'sep',
+      { label: t('recentRemove'), danger: true, run: () => removeRecent(path) },
+    ]
+    app.menu = { x: e.clientX, y: e.clientY, items }
   }
 
   function bookmarkMenu(e: MouseEvent, i: number) {
@@ -62,62 +121,95 @@
   }
 </script>
 
-<aside class="side" style="width:{settings.sidebarWidth}px">
-  <div class="scroll">
-    <div class="group">{t('places')}</div>
-    <button class="item" class:on={current === DRIVES} onclick={(e) => go(DRIVES, e)} onauxclick={(e) => go(DRIVES, e)}>
-      <Glyph name="pc" /> <span class="ellipsis">{t('thisPC')}</span>
-    </button>
-    {#each sys.places as p (p.key)}
-      <button class="item" class:on={samePath(current, p.path)} data-drop={p.path} onclick={(e) => go(p.path, e)} onauxclick={(e) => go(p.path, e)} title={p.path}>
-        {#if p.key === 'home'}<Glyph name="home" />{:else}<Icon kind="folder" size={16} />{/if}
-        <span class="ellipsis">{t(p.key as Key)}</span>
-      </button>
-    {/each}
+{#snippet head(id: string, text: Key)}
+  <button class="group fold" onclick={() => toggle(id)} aria-expanded={open(id)}>
+    <span class="chev" class:open={open(id)}><Glyph name="chevron" size={11} /></span>{t(text)}
+  </button>
+{/snippet}
 
-    {#if isWin}
-      <button class="item" class:on={current === TRASH} data-drop={TRASH} onclick={(e) => go(TRASH, e)} onauxclick={(e) => go(TRASH, e)}>
-        <Glyph name="trash" /> <span class="ellipsis">{t('recycleBin')}</span>
-      </button>
+<aside class="side" style="width:{settings.sidebarWidth}px">
+  <div class="filter">
+    <input bind:this={filterEl} bind:value={q} onkeydown={filterKey} placeholder={t('sideFilter') + '…'} spellcheck="false" />
+    {#if q}
+      <button class="clear" onclick={() => { q = ''; filterEl?.focus() }} aria-label={t('close')}><span><Glyph name="close" size={24} /></span></button>
+    {/if}
+  </div>
+  <div class="scroll">
+    {#if recents.length}
+      {@render head('recents', 'recents')}
+      {#if open('recents')}
+        {#each recents as p (p)}
+          <button class="item" class:on={samePath(current, p)} data-drop={p} onclick={(e) => go(p, e)} onauxclick={(e) => go(p, e)} oncontextmenu={(e) => recentMenu(e, p)} title={p}>
+            <Icon kind="folder" size={16} /> <span class="ellipsis">{label(p)}</span>
+          </button>
+        {/each}
+      {/if}
     {/if}
 
-    <div class="group">{t('bookmarks')}</div>
-    {#each bookmarks as b, i (b.path)}
-      <button
-        class="item"
-        class:on={samePath(current, b.path)}
-        data-drop={b.path}
-        data-bm={i}
-        onpointerdown={(e) => bmDown(e, i)}
-        onclick={(e) => go(b.path, e)}
-        onauxclick={(e) => go(b.path, e)}
-        oncontextmenu={(e) => bookmarkMenu(e, i)}
-        title={b.path}
-      >
-        <Glyph name="star" size={14} /> <span class="ellipsis">{b.name}</span>
-      </button>
-    {:else}
-      <div class="hint">{t('noBookmarks')}</div>
-    {/each}
+    {#if !m || marks.length}
+      {@render head('bookmarks', 'bookmarks')}
+      {#if open('bookmarks')}
+        {#each marks as b (b.path)}
+          <button
+            class="item"
+            class:on={samePath(current, b.path)}
+            data-drop={b.path}
+            data-bm={b.i}
+            onpointerdown={(e) => bmDown(e, b.i)}
+            onclick={(e) => go(b.path, e)}
+            onauxclick={(e) => go(b.path, e)}
+            oncontextmenu={(e) => bookmarkMenu(e, b.i)}
+            title={b.path}
+          >
+            <Glyph name="star" size={14} /> <span class="ellipsis">{b.name}</span>
+          </button>
+        {:else}
+          <div class="hint">{t('noBookmarks')}</div>
+        {/each}
+      {/if}
+    {/if}
 
-    <button class="group fold" onclick={() => (settings.tree = !settings.tree)} aria-expanded={settings.tree}>
-      <span class="chev" class:open={settings.tree}><Glyph name="chevron" size={11} /></span>{t('folders')}
-    </button>
-    {#if settings.tree}<FolderTree />{/if}
+    {#if !m || drives.length}
+      {@render head('storage', 'storage')}
+      {#if open('storage')}
+        {#each drives as d (d.path)}
+          <button class="item drive" class:on={samePath(current, d.path)} data-drop={d.path} onclick={(e) => go(d.path, e)} onauxclick={(e) => go(d.path, e)}>
+            <Icon kind="drive" size={16} />
+            <span class="dl">
+              <span class="ellipsis">{driveTitle(d)}</span>
+              {#if d.total}
+                <span class="bar"><span style="width:{100 - (d.free / d.total) * 100}%" class:full={d.free / d.total < 0.1}></span></span>
+                <span class="free">{t('free', { x: formatSize(d.free), y: formatSize(d.total) })}</span>
+              {/if}
+            </span>
+          </button>
+        {/each}
+      {/if}
+    {/if}
 
-    <div class="group">{t('drives')}</div>
-    {#each sys.drives as d (d.path)}
-      <button class="item drive" class:on={samePath(current, d.path)} data-drop={d.path} onclick={(e) => go(d.path, e)} onauxclick={(e) => go(d.path, e)}>
-        <Icon kind="drive" size={16} />
-        <span class="dl">
-          <span class="ellipsis">{driveTitle(d)}</span>
-          {#if d.total}
-            <span class="bar"><span style="width:{100 - (d.free / d.total) * 100}%" class:full={d.free / d.total < 0.1}></span></span>
-            <span class="free">{t('free', { x: formatSize(d.free), y: formatSize(d.total) })}</span>
-          {/if}
-        </span>
-      </button>
-    {/each}
+    {#if !m || places.length}
+      {@render head('places', 'places')}
+      {#if open('places')}
+        {#each places as p (p.key)}
+          <button
+            class="item"
+            class:on={p.path === DRIVES || p.path === TRASH ? current === p.path : samePath(current, p.path)}
+            data-drop={p.path !== DRIVES ? p.path : undefined}
+            onclick={(e) => go(p.path, e)}
+            onauxclick={(e) => go(p.path, e)}
+            title={p.path === DRIVES || p.path === TRASH ? undefined : p.path}
+          >
+            {#if p.key === 'thisPC'}<Glyph name="pc" />{:else if p.key === 'recycleBin'}<Glyph name="trash" />{:else if p.key === 'home'}<Glyph name="home" />{:else}<Icon kind="folder" size={16} />{/if}
+            <span class="ellipsis">{t(p.key as Key)}</span>
+          </button>
+        {/each}
+      {/if}
+    {/if}
+
+    {#if !m}
+      {@render head('folders', 'folders')}
+      {#if open('folders')}<FolderTree />{/if}
+    {/if}
   </div>
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div class="handle" onpointerdown={resize}></div>
@@ -132,9 +224,54 @@
     display: flex;
     flex-direction: column;
   }
+  .filter {
+    display: flex;
+    align-items: center;
+    margin: 8px 6px 0;
+    height: max(36px, calc(var(--fs) * 2.8));
+    background: var(--bg2);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    flex: none;
+  }
+  .filter:focus-within {
+    border-color: var(--accent);
+  }
+  .filter input {
+    flex: 1;
+    min-width: 0;
+    height: 100%;
+    border: none;
+    background: transparent;
+    padding: 0 10px;
+  }
+  /* list-toolbar style: 40px wide, full height, 24px icon in a 32px circle, red on hover */
+  .clear {
+    width: 40px;
+    height: 100%;
+    flex: none;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--text3);
+  }
+  .clear span {
+    width: 32px;
+    height: 32px;
+    border-radius: 50%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .clear:hover {
+    color: var(--danger);
+  }
+  .clear:hover span {
+    background: color-mix(in srgb, var(--danger) 10%, transparent);
+  }
   .scroll {
     overflow-y: auto;
-    padding: 8px 6px 16px;
+    padding: 0 6px 16px;
     flex: 1;
   }
   .group {

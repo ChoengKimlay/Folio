@@ -57,7 +57,8 @@ const defaultSettings = {
   paneCount: 1,
   split: null as Split | null,
   groupBy: 'none' as GroupBy,
-  tree: true,
+  /** Closed sidebar groups: 'recents' | 'bookmarks' | 'storage' | 'places' | 'folders' */
+  sideClosed: [] as string[],
   nativeIcons: true,
   vimKeys: false,
   rowSpacing: 0, // extra row height steps; rows never get shorter than the Khmer-safe default
@@ -88,7 +89,9 @@ const defaultSettings = {
 export type Settings = typeof defaultSettings
 
 function loadSettings(): Settings {
-  const s = load('folio.settings', defaultSettings) as Settings & { dual?: boolean; foldersFirst?: boolean }
+  const s = load('folio.settings', defaultSettings) as Settings & { dual?: boolean; foldersFirst?: boolean; tree?: boolean }
+  if (s.tree === false && !s.sideClosed.includes('folders')) s.sideClosed = [...s.sideClosed, 'folders'] // older folder-tree toggle
+  delete s.tree
   if (s.foldersFirst === false && s.dirOrder === 'first') s.dirOrder = 'mixed' // older "folders first" checkbox
   delete s.foldersFirst
   if (s.dual && s.paneCount < 2) s.paneCount = 2 // settings saved before multi-pane layouts
@@ -328,6 +331,7 @@ export const ui = {
   /** Entries currently on screen in each pane (for flash jump) */
   visible: panes.map(() => () => [] as Entry[]) as (() => Entry[])[],
   fitColumns: panes.map(() => () => {}) as (() => void)[],
+  focusSideFilter: () => {},
 }
 
 // ------------------------------------------------------------------ toasts & dialogs
@@ -732,6 +736,12 @@ function addRecent(path: string) {
   const k = path.toLowerCase()
   visits[k] = { n: (visits[k]?.n ?? 0) + 1, t: Date.now() }
   for (const old of recent.splice(40)) delete visits[old.toLowerCase()]
+}
+
+export function removeRecent(path: string) {
+  const i = recent.findIndex((p) => samePath(p, path))
+  if (i >= 0) recent.splice(i, 1)
+  delete visits[path.toLowerCase()]
 }
 
 /** Recent folders ranked like FilePilot: often *and* lately visited first (half-life one week). */

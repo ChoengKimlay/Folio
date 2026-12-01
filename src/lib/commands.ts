@@ -1,4 +1,5 @@
 import { getCurrentWindow } from '@tauri-apps/api/window'
+import { tick } from 'svelte'
 import { api } from './api'
 import { type Key } from './i18n.svelte'
 import { t } from './i18n.svelte'
@@ -115,6 +116,11 @@ export const commands: Command[] = [
   { id: 'togglePreview', label: 'togglePreview', keys: ['Alt+P', 'Space'], run: () => (settings.preview = !settings.preview) },
   { id: 'toggleHidden', label: 'toggleHidden', keys: ['Ctrl+H'], run: () => (settings.showHidden = !settings.showHidden) },
   { id: 'toggleSidebar', label: 'toggleSidebar', keys: ['Ctrl+B'], run: () => (settings.sidebar = !settings.sidebar) },
+  { id: 'sideFilter', label: 'sideFilter', keys: ['Alt+F'], run: async () => {
+    settings.sidebar = true
+    await tick() // the sidebar registers its hook when it mounts
+    ui.focusSideFilter()
+  } },
   { id: 'viewDetails', label: 'viewDetails', keys: ['Ctrl+1', 'Ctrl+Shift+1'], run: () => setView(tab(), 'details') },
   { id: 'viewTree', label: 'viewTree', keys: ['Ctrl+Shift+2'], run: () => setView(tab(), 'tree') },
   { id: 'viewList', label: 'viewList', keys: ['Ctrl+Shift+3'], run: () => setView(tab(), 'list') },
