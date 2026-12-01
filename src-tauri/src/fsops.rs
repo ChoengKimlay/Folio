@@ -160,6 +160,32 @@ fn volume(_root: &str) -> (String, &'static str) {
     (String::new(), "other")
 }
 
+/// Runs `probe` on every item, each on its own thread, and keeps the `Some` answers that arrive
+/// within `wait` (in arrival order). Late threads finish on their own; their answers are dropped.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn gather<I, T, F>(items: I, wait: std::time::Duration, probe: F) -> Vec<T>
+where
+    I: IntoIterator,
+    I::Item: Send + 'static,
+    T: Send + 'static,
+    F: Fn(I::Item) -> Option<T> + Send + Copy + 'static,
+{
+    let (tx, rx) = std::sync::mpsc::channel();
+    for it in items {
+        let tx = tx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(probe(it));
+        });
+    }
+    drop(tx); // so the loop ends as soon as every thread has answered
+    let deadline = std::time::Instant::now() + wait;
+    let mut out = Vec::new();
+    while let Ok(r) = rx.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())) {
+        out.extend(r);
+    }
+    out
+}
+
 #[tauri::command]
 pub async fn get_drives() -> R<Vec<Drive>> {
     blocking(|| {
@@ -167,23 +193,16 @@ pub async fn get_drives() -> R<Vec<Drive>> {
         #[cfg(windows)]
         {
             // Probe each letter on its own thread: a disconnected network drive can take seconds.
-            let handles: Vec<_> = (b'A'..=b'Z')
-                .map(|c| {
-                    std::thread::spawn(move || {
-                        let root = format!("{}:\\", c as char);
-                        if Path::new(&root).exists() {
-                            Some(drive(root, format!("{}:", c as char)))
-                        } else {
-                            None
-                        }
-                    })
-                })
-                .collect();
-            for h in handles {
-                if let Ok(Some(d)) = h.join() {
-                    out.push(d);
+            // A letter that answers after 2 s is left out; it shows on the next drive refresh.
+            out.extend(gather(b'A'..=b'Z', std::time::Duration::from_secs(2), |c| {
+                let root = format!("{}:\\", c as char);
+                if Path::new(&root).exists() {
+                    Some(drive(root, format!("{}:", c as char)))
+                } else {
+                    None
                 }
-            }
+            }));
+            out.sort_by(|a, b| a.path.cmp(&b.path));
         }
         #[cfg(not(windows))]
         {
@@ -452,5 +471,24 @@ mod tests {
         assert_eq!(kind_name(5), "cd");        // DRIVE_CDROM
         assert_eq!(kind_name(0), "other");
         assert_eq!(kind_name(6), "other");     // DRIVE_RAMDISK
+    }
+
+    #[test]
+    fn gather_drops_late_answers() {
+        use std::time::{Duration, Instant};
+        let t = Instant::now();
+        let mut got = gather(0..4u32, Duration::from_millis(300), |i| {
+            if i == 2 {
+                std::thread::sleep(Duration::from_secs(3)); // a dead network drive
+            }
+            (i != 3).then_some(i) // 3: no such drive
+        });
+        got.sort();
+        assert_eq!(got, vec![0, 1]);
+        assert!(t.elapsed() < Duration::from_secs(2));
+        // all answered in time: returns without waiting out the deadline
+        let t = Instant::now();
+        assert_eq!(gather(0..3u32, Duration::from_secs(5), Some).len(), 3);
+        assert!(t.elapsed() < Duration::from_secs(2));
     }
 }
