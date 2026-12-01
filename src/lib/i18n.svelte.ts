@@ -341,6 +341,11 @@ const en = {
   maxPanes: 'At most {n} panes',
   newWindow: 'Open in new window',
   typeToFilterHint: 'Start typing to filter · Ctrl+P commands · Ctrl+Shift+F search',
+  mainMenu: 'Menu',
+  tabList: 'All tabs',
+  minimize: 'Minimize',
+  maximize: 'Maximize',
+  restoreDown: 'Restore down',
 }
 
 type Dict = typeof en
@@ -686,6 +691,11 @@ const km: Dict = {
   maxPanes: 'អតិបរមា {n} ផ្ទាំងចែក',
   newWindow: 'បើកក្នុងបង្អួចថ្មី',
   typeToFilterHint: 'វាយដើម្បីត្រង · Ctrl+P បញ្ជា · Ctrl+Shift+F ស្វែងរក',
+  mainMenu: 'ម៉ឺនុយ',
+  tabList: 'ផ្ទាំងទាំងអស់',
+  minimize: 'បង្រួមអប្បបរមា',
+  maximize: 'ពង្រីកអតិបរមា',
+  restoreDown: 'ស្តារទំហំវិញ',
 }
 
 export type Lang = 'en' | 'km'

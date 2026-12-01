@@ -1,20 +1,39 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte'
   import { t } from '../i18n.svelte'
-  import { DRIVES, TRASH, basename, crumbs, samePath } from '../paths'
+  import { DRIVES, TRASH, basename, crumbs, isRoot, samePath } from '../paths'
   import {
     addTab, app, closeTab, closeTabs, duplicateTab, goBack, goForward, goToInput, goUp, moveTab, navigate, panes, refresh,
     reopenTab, type MenuItem, splitPane, closePane, bookmarks, folderScope, inheritedFrom, restoreView, setDefaultView,
-    setFolderScope, toggleBookmark, selectTab, settings, startSearch, stopSearch, ui, updateTitle, viewOf, type Pane,
+    setFolderScope, toggleBookmark, selectTab, settings, startSearch, stopSearch, topPanes, ui, updateTitle, viewOf, type Pane,
   } from '../store.svelte'
   import FileList from './FileList.svelte'
-  import { foldersPopup, runCommand, shortcutFor } from '../commands'
-  import Glyph from './Glyph.svelte'
+  import { foldersPopup, mainMenu, runCommand, shortcutFor } from '../commands'
+  import Glyph, { type GlyphName } from './Glyph.svelte'
+  import Icon from './Icon.svelte'
 
   let { paneIdx }: { paneIdx: number } = $props()
   const pane: Pane = $derived(panes[paneIdx])
   const tab = $derived(pane.tab)
   const active = $derived(app.activePane === paneIdx)
+
+  // Title bar: the top-left pane holds ☰ and the sidebar toggle while the sidebar is hidden;
+  // the top-right pane leaves room for the window controls unless the preview panel owns that corner
+  const tops = $derived(settings.split ? topPanes(settings.split) : [paneIdx])
+  const lead = $derived(!settings.sidebar && tops[0] === paneIdx)
+  const corner = $derived(!settings.preview && tops[tops.length - 1] === paneIdx)
+  const tabGlyph = (p: string): GlyphName => (p === DRIVES ? 'pc' : p === TRASH ? 'trash' : isRoot(p) ? 'drive' : 'folder')
+
+  function tabList(e: MouseEvent) {
+    const r = (e.currentTarget as HTMLElement).getBoundingClientRect()
+    app.menu = { x: r.left, y: r.bottom, items: pane.tabs.map((tb, i) => ({
+      label: tb.title,
+      icon: tabGlyph(tb.path),
+      hint: tb.path === DRIVES || tb.path === TRASH ? undefined : tb.path,
+      checked: i === pane.active,
+      run: () => selectTab(paneIdx, i),
+    })) }
+  }
 
   // ---------------------------------------------------------------- address bar
   let editing = $state(false)
@@ -206,25 +225,35 @@
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <section class="pane" data-pane={paneIdx} class:active onpointerdown={() => { if (!active) { app.activePane = paneIdx; updateTitle() } }}>
-  <div class="tabs">
-    {#each pane.tabs as tb, i (tb.id)}
-      <div
-        class="tab"
-        class:current={i === pane.active}
-        data-tab-index={i}
-        data-pane={paneIdx}
-        data-drop={tb.path !== DRIVES ? tb.path : undefined}
-        onpointerdown={(e) => tabDown(e, i)}
-        oncontextmenu={(e) => tabMenu(e, i)}
-        title={tb.path === DRIVES ? t('thisPC') : tb.path}
-      >
-        <span class="ellipsis">{tb.searchActive ? '🔍 ' : ''}{tb.title}</span>
-        <button class="x" onpointerdown={(e) => e.stopPropagation()} onclick={() => closeTab(paneIdx, i)} aria-label={t('closeTab')}>
-          <Glyph name="close" size={12} />
-        </button>
-      </div>
-    {/each}
-    <button class="icon-btn" onclick={() => addTab(paneIdx, tab.path)} title="{t('newTab')} (Ctrl+T)"><Glyph name="plus" /></button>
+  <!-- empty space here (and in .strip between tabs) drags the window; double-click maximises (Tauri's drag region) -->
+  <div class="tabs" class:corner data-tauri-drag-region>
+    {#if lead}
+      <button class="icon-btn" onclick={mainMenu} title={t('mainMenu')} aria-label={t('mainMenu')}><Glyph name="menu" /></button>
+      <button class="icon-btn" onclick={() => runCommand('toggleSidebar')} title={withKey(t('toggleSidebar'), 'toggleSidebar')}><Glyph name="sidebar" /></button>
+    {/if}
+    <div class="strip" data-tauri-drag-region>
+      {#each pane.tabs as tb, i (tb.id)}
+        <div
+          class="tab"
+          class:current={i === pane.active}
+          data-tab-index={i}
+          data-pane={paneIdx}
+          data-drop={tb.path !== DRIVES ? tb.path : undefined}
+          onpointerdown={(e) => tabDown(e, i)}
+          oncontextmenu={(e) => tabMenu(e, i)}
+          title={tb.path === DRIVES ? t('thisPC') : tb.path === TRASH ? t('recycleBin') : tb.path}
+        >
+          {#if tb.path === DRIVES || tb.path === TRASH}<Glyph name={tabGlyph(tb.path)} />{:else}<Icon kind={isRoot(tb.path) ? 'drive' : 'folder'} size={16} />{/if}
+          <span class="ellipsis">{tb.searchActive ? '🔍 ' : ''}{tb.title}</span>
+          <button class="x" onpointerdown={(e) => e.stopPropagation()} onclick={() => closeTab(paneIdx, i)} aria-label={t('closeTab')}>
+            <Glyph name="close" size={12} />
+          </button>
+        </div>
+      {/each}
+    </div>
+    <button class="icon-btn" onclick={() => addTab(paneIdx, tab.path)} title={withKey(t('newTab'), 'newTab')}><Glyph name="plus" /></button>
+    <button class="icon-btn" onclick={tabList} title={t('tabList')} aria-label={t('tabList')}><Glyph name="down" /></button>
+    <div class="drag" data-tauri-drag-region></div>
   </div>
 
   <div class="bar">
@@ -310,13 +339,31 @@
     display: flex;
     align-items: center;
     gap: 2px;
+    height: calc(var(--top-h) - 2px);
     padding: 6px 6px 0;
     background: var(--panel);
-    overflow-x: auto;
     flex: none;
   }
-  .tabs::-webkit-scrollbar {
+  /* room for the fixed window controls (3 × 46px) */
+  .tabs.corner {
+    padding-right: 138px;
+  }
+  /* only the tabs scroll; +, ▾ and the drag space stay in view */
+  .strip {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    height: 100%;
+    min-width: 0;
+    overflow-x: auto;
+  }
+  .strip::-webkit-scrollbar {
     height: 0;
+  }
+  .drag {
+    flex: 1;
+    min-width: 40px;
+    height: 100%;
   }
   .tab {
     display: flex;
@@ -325,7 +372,7 @@
     max-width: 220px;
     min-width: 90px;
     height: calc(var(--fs) * 2.4);
-    padding: 0 6px 0 12px;
+    padding: 0 6px 0 10px;
     border-radius: 8px 8px 0 0;
     color: var(--text2);
     flex: 0 1 auto;

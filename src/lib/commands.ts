@@ -1,5 +1,6 @@
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { tick } from 'svelte'
+import type { GlyphName } from './components/Glyph.svelte'
 import { api } from './api'
 import { type Key } from './i18n.svelte'
 import { t } from './i18n.svelte'
@@ -538,4 +539,29 @@ export const gridInfo = { cols: [1, 1, 1, 1], pageRows: [20, 20, 20, 20] }
 
 export function runCommand(id: string) {
   commands.find((c) => c.id === id)?.run()
+}
+
+/** ☰ main menu: existing commands with their shortcuts, opened under the clicked button. */
+export function mainMenu(e: MouseEvent) {
+  const r = (e.currentTarget as HTMLElement).getBoundingClientRect()
+  const item = (id: string, icon?: GlyphName, checked?: () => boolean): MenuItem => {
+    const c = commands.find((x) => x.id === id)!
+    // deferred: a command that opens its own menu (Layouts…) would land in this one while it closes
+    return { label: t(c.label!), icon, checked, hint: shortcutFor(id), run: () => setTimeout(c.run) }
+  }
+  app.menu = { x: r.left, y: r.bottom, items: [
+    item('palette', 'search'),
+    item('settings', 'gear'),
+    'sep',
+    ...[1, 2, 3, 4].map((n) => item('layout' + n, 'layout', () => settings.paneCount === n)),
+    item('splitRight', 'split'),
+    item('splitDown', 'layout'),
+    item('evenPanes'),
+    ...(settings.paneCount > 1 ? [item('closePane', 'close')] : []),
+    item('layouts', 'layout'),
+    'sep',
+    item('toggleSidebar', 'sidebar', () => settings.sidebar),
+    item('togglePreview', 'preview', () => settings.preview),
+    item('toggleHidden', 'eye', () => settings.showHidden),
+  ] }
 }

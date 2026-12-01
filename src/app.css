@@ -8,6 +8,8 @@
   /* Khmer stacks above and below the baseline, so rows need more height than Latin-only UIs */
   --row: calc(var(--fs) * 2.45);
   --radius: 6px;
+  /* custom title bar band: pane's 2px top border + 6px gap + tab height; sidebar header, preview strip and window controls match it */
+  --top-h: calc(var(--fs) * 2.4 + 8px);
   color-scheme: dark;
 }
 

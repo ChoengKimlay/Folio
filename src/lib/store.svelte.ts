@@ -36,6 +36,8 @@ export const MAX_PANES = 4
 /** Pane layout as a split tree (FilePilot's split right / split bottom). Leaves are panes 0..n-1. */
 export type Split = { pane: number } | { dir: 'row' | 'col'; kids: Split[]; sizes: number[] }
 export const isLeaf = (s: Split): s is { pane: number } => 'pane' in s
+/** Panes whose tab row runs along the window's top edge, left to right. */
+export const topPanes = (s: Split): number[] => (isLeaf(s) ? [s.pane] : s.dir === 'col' ? topPanes(s.kids[0]) : s.kids.flatMap(topPanes))
 
 /** The classic layouts: 1, 2 or 3 side by side, 4 = 2×2 */
 export function presetSplit(n: number): Split {
@@ -1432,7 +1434,7 @@ function syncFromOtherWindows(e: StorageEvent) {
 /** Open another Folio window at `path` (Ctrl+N). */
 export async function openWindow(path: string) {
   const { WebviewWindow } = await import('@tauri-apps/api/webviewWindow')
-  const w = new WebviewWindow(`folio-${Date.now()}`, { url: '/?path=' + encodeURIComponent(path), title: 'Folio', width: 1100, height: 720 })
+  const w = new WebviewWindow(`folio-${Date.now()}`, { url: '/?path=' + encodeURIComponent(path), title: 'Folio', width: 1100, height: 720, decorations: false })
   w.once('tauri://error', (e) => toast(String(e.payload), 'error'))
 }
 

@@ -200,8 +200,13 @@
     line-height: 2.1;
     white-space: nowrap;
   }
+  /* long hints (full paths in the tab list) are cut instead of widening the menu */
   kbd {
     margin-left: 14px;
+    max-width: 360px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .sub {
     color: var(--text3);

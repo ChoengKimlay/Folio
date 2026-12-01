@@ -20,6 +20,7 @@
   import Overlay from './lib/components/Overlay.svelte'
   import Glyph from './lib/components/Glyph.svelte'
   import ViewPopup from './lib/components/ViewPopup.svelte'
+  import WindowControls from './lib/components/WindowControls.svelte'
 
   let ready = $state(false)
   const tab = $derived(ready ? activeTab() : null)
@@ -153,7 +154,6 @@
     {/if}
     <span class="hint ellipsis">{t('typeToFilterHint')}</span>
     <div class="toggles">
-      <button class="icon-btn" class:on={settings.sidebar} onclick={() => (settings.sidebar = !settings.sidebar)} title="{t('toggleSidebar')} (Ctrl+B)"><Glyph name="sidebar" size={15} /></button>
       <button class="icon-btn" class:on={settings.paneCount > 1} onclick={() => runCommand('toggleDual')} title="{t('toggleDual')} (F3)"><Glyph name="split" size={15} /></button>
       <button class="icon-btn" class:on={settings.preview} onclick={() => (settings.preview = !settings.preview)} title="{t('togglePreview')} (Alt+P)"><Glyph name="preview" size={15} /></button>
       {#if tab && tab.path !== DRIVES}
@@ -186,6 +186,7 @@
   {/if}
 {/snippet}
 
+<WindowControls />
 {#if app.palette}<CommandPalette />{/if}
 {#if app.menu}<ContextMenu />{/if}
 {#if app.viewPopup && tab}<ViewPopup />{/if}

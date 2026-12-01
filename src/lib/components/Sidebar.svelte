@@ -6,7 +6,8 @@
   import {
     activeTab, addTab, app, bookmarks, navigate, prompt, rankedRecents, removeRecent, settings, sys, toggleBookmark, ui, type MenuItem,
   } from '../store.svelte'
-  import Glyph from './Glyph.svelte'
+  import { mainMenu, runCommand, shortcutFor } from '../commands'
+  import Glyph, { type GlyphName } from './Glyph.svelte'
   import Icon from './Icon.svelte'
   import FolderTree from './FolderTree.svelte'
 
@@ -121,14 +122,21 @@
   }
 </script>
 
-{#snippet head(id: string, text: Key)}
+{#snippet head(id: string, text: Key, icon: GlyphName)}
   <button class="group fold" onclick={() => toggle(id)} aria-expanded={open(id)}>
-    <span class="chev" class:open={open(id)}><Glyph name="chevron" size={11} /></span>{t(text)}
+    <Glyph name={icon} size={14} />{t(text)}
+    <span class="chev" class:open={open(id)}><Glyph name="chevron" size={11} /></span>
   </button>
 {/snippet}
 
 <aside class="side" style="width:{settings.sidebarWidth}px">
+  <!-- title bar part over the sidebar: its empty space drags the window -->
+  <div class="head" data-tauri-drag-region>
+    <button class="icon-btn" onclick={mainMenu} title={t('mainMenu')} aria-label={t('mainMenu')}><Glyph name="menu" /></button>
+    <button class="icon-btn" onclick={() => runCommand('toggleSidebar')} title="{t('toggleSidebar')} ({shortcutFor('toggleSidebar')})"><Glyph name="sidebar" /></button>
+  </div>
   <div class="filter">
+    <span class="ic"><Glyph name="search" size={24} /></span>
     <input bind:this={filterEl} bind:value={q} onkeydown={filterKey} placeholder={t('sideFilter') + '…'} spellcheck="false" />
     {#if q}
       <button class="clear" onclick={() => { q = ''; filterEl?.focus() }} aria-label={t('close')}><span><Glyph name="close" size={24} /></span></button>
@@ -136,7 +144,7 @@
   </div>
   <div class="scroll">
     {#if recents.length}
-      {@render head('recents', 'recents')}
+      {@render head('recents', 'recents', 'clock')}
       {#if open('recents')}
         {#each recents as p (p)}
           <button class="item" class:on={samePath(current, p)} data-drop={p} onclick={(e) => go(p, e)} onauxclick={(e) => go(p, e)} oncontextmenu={(e) => recentMenu(e, p)} title={p}>
@@ -147,7 +155,7 @@
     {/if}
 
     {#if !m || marks.length}
-      {@render head('bookmarks', 'bookmarks')}
+      {@render head('bookmarks', 'bookmarks', 'star')}
       {#if open('bookmarks')}
         {#each marks as b (b.path)}
           <button
@@ -170,7 +178,7 @@
     {/if}
 
     {#if !m || drives.length}
-      {@render head('storage', 'storage')}
+      {@render head('storage', 'storage', 'drive')}
       {#if open('storage')}
         {#each drives as d (d.path)}
           <button class="item drive" class:on={samePath(current, d.path)} data-drop={d.path} onclick={(e) => go(d.path, e)} onauxclick={(e) => go(d.path, e)}>
@@ -188,7 +196,7 @@
     {/if}
 
     {#if !m || places.length}
-      {@render head('places', 'places')}
+      {@render head('places', 'places', 'pin')}
       {#if open('places')}
         {#each places as p (p.key)}
           <button
@@ -207,7 +215,7 @@
     {/if}
 
     {#if !m}
-      {@render head('folders', 'folders')}
+      {@render head('folders', 'folders', 'folder')}
       {#if open('folders')}<FolderTree />{/if}
     {/if}
   </div>
@@ -224,10 +232,19 @@
     display: flex;
     flex-direction: column;
   }
+  /* same height as the panes' tab row, buttons on the same line as theirs */
+  .head {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    height: var(--top-h);
+    padding: 8px 6px 0;
+  }
   .filter {
     display: flex;
     align-items: center;
-    margin: 8px 6px 0;
+    margin: 4px 6px 0;
     height: max(36px, calc(var(--fs) * 2.8));
     background: var(--bg2);
     border: 1px solid var(--border);
@@ -243,7 +260,12 @@
     height: 100%;
     border: none;
     background: transparent;
-    padding: 0 10px;
+    padding: 0 10px 0 6px;
+  }
+  .filter .ic {
+    display: flex;
+    padding-left: 8px;
+    color: var(--text3);
   }
   /* list-toolbar style: 40px wide, full height, 24px icon in a 32px circle, red on hover */
   .clear {
@@ -286,14 +308,16 @@
     width: 100%;
     display: flex;
     align-items: center;
-    gap: 4px;
+    gap: 8px;
     text-align: left;
-    padding-left: 4px;
+    padding-left: 11px;
   }
   .fold:hover {
     color: var(--text2);
   }
+  /* collapse chevron at the right end: right when closed, down when open */
   .chev {
+    margin-left: auto;
     display: flex;
     transition: transform 0.12s;
   }
