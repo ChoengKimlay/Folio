@@ -64,8 +64,8 @@ export const api = {
   openWith: (path: string) => invoke<void>('open_with', { path }),
   reveal: (path: string) => invoke<void>('reveal_in_system', { path }),
   terminal: (path: string) => invoke<void>('open_terminal', { path }),
-  searchStart: (root: string, query: string, includeHidden: boolean) =>
-    invoke<number>('search_start', { root, query, includeHidden }),
+  searchStart: (id: number, root: string, query: string, includeHidden: boolean) =>
+    invoke<void>('search_start', { id, root, query, includeHidden }),
   searchCancel: () => invoke<void>('search_cancel'),
   folderSize: (path: string) => invoke<DirSize>('folder_size', { path }),
   dirSizesStart: (paths: string[]) => invoke<number>('dir_sizes_start', { paths }),

@@ -28,8 +28,10 @@ struct SearchDone {
 }
 
 #[tauri::command]
-pub fn search_start(app: AppHandle, state: State<'_, AppState>, root: String, query: String, include_hidden: bool) -> u64 {
-    let id = state.search_gen.fetch_add(1, Ordering::SeqCst) + 1;
+/// `id` comes from the UI so it can match events that arrive before this command returns.
+/// Storing it cancels any search still running under an older id.
+pub fn search_start(app: AppHandle, state: State<'_, AppState>, id: u64, root: String, query: String, include_hidden: bool) {
+    state.search_gen.store(id, Ordering::SeqCst);
     let gen = state.search_gen.clone();
     std::thread::spawn(move || {
         let matcher = Matcher::new(&query);
@@ -66,7 +68,6 @@ pub fn search_start(app: AppHandle, state: State<'_, AppState>, root: String, qu
         }
         let _ = app.emit("search-done", SearchDone { id, count, scanned, truncated: count >= MAX_RESULTS, cancelled });
     });
-    id
 }
 
 #[tauri::command]

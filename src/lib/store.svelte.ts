@@ -859,6 +859,9 @@ export function selectRange(tab: Tab, to: string, additive = false) {
 
 // ------------------------------------------------------------------ search & sizes
 
+// Seeded from the clock so ids stay unique across a page reload while an old search still runs.
+let searchSeq = Date.now()
+
 export async function startSearch(tab: Tab, query: string) {
   if (!query.trim() || tab.path === DRIVES) return
   tab.searchActive = true
@@ -868,7 +871,9 @@ export async function startSearch(tab: Tab, query: string) {
   tab.searchTruncated = false
   tab.selected = new Set()
   tab.focus = null
-  tab.searchId = await api.searchStart(tab.path, query, settings.showHidden)
+  // Set the id before starting: a tiny folder's results can arrive before the invoke returns.
+  tab.searchId = ++searchSeq
+  await api.searchStart(tab.searchId, tab.path, query, settings.showHidden)
 }
 
 export function stopSearch(tab: Tab) {
