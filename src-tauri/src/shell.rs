@@ -7,8 +7,8 @@ use std::ffi::c_void;
 use std::path::Path;
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 use windows::core::{w, Interface, HSTRING, PCSTR, PCWSTR, PSTR, PWSTR};
 use windows::Win32::Foundation::{HMODULE, HWND, LPARAM, LRESULT, POINT, SIZE, WPARAM};
 use windows::Win32::Graphics::Gdi::{
@@ -294,6 +294,8 @@ const MAX_HELD: usize = 4;
 const KEEP: Duration = Duration::from_secs(30);
 /// An invoke that waited longer than this (a worker that hung and came back) is refused
 const STALE_INVOKE: Duration = Duration::from_secs(8);
+/// A listing waits at most this long in all, queue included
+const WAIT_CAP: Duration = Duration::from_secs(30);
 const EXPIRED: &str = "This menu has expired";
 const UNAVAILABLE: &str = "This item isn't available here";
 const SUPERSEDED: &str = "A newer menu replaced this one";
@@ -317,8 +319,10 @@ struct Worker {
 
 static WORKER: Mutex<Option<Worker>> = Mutex::new(None);
 
+/// Monotonic ms since the first call, never 0 (0 means "not building")
 fn now_ms() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(1)
+    static START: OnceLock<Instant> = OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_millis() as u64 + 1
 }
 
 impl Worker {
@@ -387,6 +391,8 @@ struct Held {
     items: Vec<ShellItem>,
     /// when Folio's menu closed; kept KEEP for reuse unless an item ran
     closed: Option<Instant>,
+    /// when its items were read: reuse never serves items older than KEEP
+    listed: Instant,
     used: bool,
 }
 
@@ -482,7 +488,7 @@ unsafe fn worker_main(rx: Receiver<Req>, ready: Sender<R<isize>>, busy: Arc<Atom
 
 /// A listing for `paths`: the kept menu of a recent right-click on the same items, or a new one.
 unsafe fn take_listing(held: &mut Vec<Held>, hwnd: HWND, paths: Vec<String>, background: bool) -> R<ShellMenu> {
-    held.retain(|h| h.closed.map_or(true, |t| t.elapsed() < KEEP));
+    held.retain(|h| h.closed.is_none() || h.listed.elapsed() < KEEP);
     #[cfg(debug_assertions)]
     let open = held.iter().filter(|h| h.closed.is_none()).count();
     let token = NEXT_TOKEN.fetch_add(1, Ordering::SeqCst);
@@ -503,7 +509,7 @@ unsafe fn take_listing(held: &mut Vec<Held>, hwnd: HWND, paths: Vec<String>, bac
                 let i = (0..held.len()).filter(|&i| held[i].closed.is_some()).min_by_key(|&i| held[i].closed).unwrap_or(0);
                 held.remove(i);
             }
-            held.push(Held { token, cm, menu, ids, paths, background, items: items.clone(), closed: None, used: false });
+            held.push(Held { token, cm, menu, ids, paths, background, items: items.clone(), closed: None, listed: Instant::now(), used: false });
             items
         }
     };
@@ -689,10 +695,16 @@ pub async fn shell_menu_items(paths: Vec<String>, background: bool) -> R<ShellMe
     tauri::async_runtime::spawn_blocking(move || {
         let (tx, rx) = channel();
         let (hwnd, busy) = send(Req::List { paths, background, reply: tx }, true)?;
+        let start = Instant::now();
         loop {
             match rx.recv_timeout(Duration::from_millis(250)) {
                 Ok(r) => return r,
                 Err(RecvTimeoutError::Timeout) => {
+                    // Queued behind an invoke that never returns: give up, but keep the worker (an
+                    // invoke may legitimately sit on its dialog)
+                    if start.elapsed() > WAIT_CAP {
+                        return Err("The shell menu didn't respond".into());
+                    }
                     let since = busy.load(Ordering::SeqCst);
                     if since != 0 && now_ms().saturating_sub(since) > LIST_TIMEOUT.as_millis() as u64 {
                         abandon(hwnd);
