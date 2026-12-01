@@ -177,6 +177,9 @@ const uid = () => `tab${++uidN}-${Date.now().toString(36)}`
 /** Key for the file type filter: the extension, or "/" for folders. */
 export const typeKey = (e: Entry) => (e.isDir ? '/' : e.ext)
 
+/** Hidden items show only with the "show hidden" setting */
+const notHidden = (e: Entry) => settings.showHidden || !e.hidden
+
 export class Tab {
   id = uid()
   path = $state(DRIVES)
@@ -223,11 +226,10 @@ export class Tab {
   sorted: Entry[] = $derived.by(() => {
     const src = this.searchActive ? this.searchResults : this.entries
     const m = makeMatcher(this.searchActive ? '' : this.filter)
-    const show = settings.showHidden
     const files = settings.showFiles
     const dirs = settings.showFolders
     const hiddenTypes = this.hiddenTypes
-    const keep = (e: Entry) => (show || !e.hidden) && (e.isDir ? dirs : files) && !hiddenTypes.has(typeKey(e))
+    const keep = (e: Entry) => notHidden(e) && (e.isDir ? dirs : files) && !hiddenTypes.has(typeKey(e))
     const k = this.sortKey
     const d = this.sortDir
     const sizes = this.dirSizes
@@ -276,7 +278,7 @@ export class Tab {
     return group ? this.sorted.filter((e) => !this.collapsed.has(group(e).label)) : this.sorted
   })
 
-  /** Footer counts: shown (`sorted`, so collapsing a group doesn't change them) and before any filtering */
+  /** Footer counts: shown (`sorted`, so collapsing a group doesn't change them) and before any filtering (hidden items stay out: a display setting) */
   counts = $derived.by(() => {
     const n = (list: Entry[]) => {
       let d = 0
@@ -284,7 +286,7 @@ export class Tab {
       return [d, list.length - d]
     }
     const [dirs, files] = n(this.sorted)
-    const [dirsAll, filesAll] = n(this.searchActive ? this.searchResults : this.entries)
+    const [dirsAll, filesAll] = n((this.searchActive ? this.searchResults : this.entries).filter(notHidden))
     return { dirs, files, dirsAll, filesAll }
   })
 }
