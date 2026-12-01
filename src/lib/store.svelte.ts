@@ -294,6 +294,7 @@ export const app = $state({
   drag: null as null | { paths: string[]; x: number; y: number; target: string | null; copy: boolean },
   /** Flash jump: hint label -> item, and the letters typed so far */
   flash: null as null | { hints: Map<string, { pane: number; path: string }>; typed: string },
+  viewPopup: false,
 })
 
 export type MenuItem =
@@ -1010,6 +1011,14 @@ export async function copyText(text: string) {
 
 export const viewOf = (tab: Tab): ViewMode => tab.viewMode ?? settings.view
 export const groupOf = (tab: Tab): GroupBy => tab.groupOverride ?? settings.groupBy
+
+/** The i18n key naming the tab's view; grid is split into M / L / XL icons by zoom. */
+export function viewLabel(tab: Tab): Key {
+  const v = viewOf(tab)
+  if (v !== 'grid') return v === 'details' ? 'viewDetails' : v === 'tree' ? 'viewTree' : 'viewList'
+  const z = zoomOf(tab.path)
+  return z < 1 ? 'viewMedium' : z < 1.75 ? 'viewLarge' : 'viewXL'
+}
 
 /** The remembered view for `path`: its own, or the nearest ancestor's saved "with subfolders". */
 function findView(path: string): [string, FolderView] | null {

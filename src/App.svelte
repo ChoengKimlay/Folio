@@ -6,7 +6,7 @@
   import { t } from './lib/i18n.svelte'
   import { DRIVES } from './lib/paths'
   import {
-    activeTab, app, dropOn, goBack, goForward, init, settings, panes, updateTitle, zoomOf, setZoom, viewOf, setView,
+    activeTab, app, dropOn, goBack, goForward, init, settings, panes, updateTitle, zoomOf, setZoom, viewLabel,
     isLeaf, type Split,
   } from './lib/store.svelte'
   import Pane from './lib/components/Pane.svelte'
@@ -19,6 +19,7 @@
   import BulkRename from './lib/components/BulkRename.svelte'
   import Overlay from './lib/components/Overlay.svelte'
   import Glyph from './lib/components/Glyph.svelte'
+  import ViewPopup from './lib/components/ViewPopup.svelte'
 
   let ready = $state(false)
   const tab = $derived(ready ? activeTab() : null)
@@ -151,7 +152,7 @@
     {#if tab?.remembered}
       <span class="dim" title={t('folderView')}>· {t('folderViewSaved')}</span>
     {/if}
-    {#if tab && zoomOf(tab.path) !== 1}
+    {#if tab}
       <button class="zoom" onclick={() => setZoom(tab.path, 1)} title={t('zoomReset')}>{t('zoom')} {Math.round(zoomOf(tab.path) * 100)}%</button>
     {/if}
     <span class="hint ellipsis">{t('typeToFilterHint')}</span>
@@ -159,8 +160,13 @@
       <button class="icon-btn" class:on={settings.sidebar} onclick={() => (settings.sidebar = !settings.sidebar)} title="{t('toggleSidebar')} (Ctrl+B)"><Glyph name="sidebar" size={15} /></button>
       <button class="icon-btn" class:on={settings.paneCount > 1} onclick={() => runCommand('toggleDual')} title="{t('toggleDual')} (F3)"><Glyph name="split" size={15} /></button>
       <button class="icon-btn" class:on={settings.preview} onclick={() => (settings.preview = !settings.preview)} title="{t('togglePreview')} (Alt+P)"><Glyph name="preview" size={15} /></button>
-      <button class="icon-btn" class:on={!!tab && viewOf(tab) === 'details'} onclick={() => setView(activeTab(), 'details')} title="{t('viewDetails')} (Ctrl+1)"><Glyph name="list" size={15} /></button>
-      <button class="icon-btn" class:on={!!tab && viewOf(tab) === 'grid'} onclick={() => setView(activeTab(), 'grid')} title="{t('viewGrid')} (Ctrl+2)"><Glyph name="grid" size={15} /></button>
+      {#if tab}
+        {@const label = viewLabel(tab)}
+        <button class="view-btn" class:on={app.viewPopup} onclick={() => runCommand('viewMenu')} title={t('viewMenu')}>
+          <Glyph name={label === 'viewList' || label === 'viewTree' || label === 'viewDetails' ? 'list' : 'grid'} size={15} />
+          {t(label)}
+        </button>
+      {/if}
       <button class="icon-btn" class:on={settings.showHidden} onclick={() => (settings.showHidden = !settings.showHidden)} title="{t('toggleHidden')} (Ctrl+H)"><Glyph name="eye" size={15} /></button>
       <button class="lang" onclick={() => { settings.lang = settings.lang === 'en' ? 'km' : 'en'; queueMicrotask(updateTitle) }} title={t('switchLang')}>{settings.lang === 'en' ? 'ខ្មែរ' : 'EN'}</button>
       <button class="icon-btn" onclick={() => (app.settingsOpen = true)} title="{t('settings')} (Ctrl+,)"><Glyph name="gear" size={15} /></button>
@@ -186,6 +192,7 @@
 
 {#if app.palette}<CommandPalette />{/if}
 {#if app.menu}<ContextMenu />{/if}
+{#if app.viewPopup && tab}<ViewPopup />{/if}
 {#if app.dialog}<Dialog />{/if}
 {#if app.settingsOpen}<Settings />{/if}
 {#if app.bulkRename}<BulkRename />{/if}
@@ -277,6 +284,20 @@
   }
   .zoom:hover {
     background: var(--hover);
+  }
+  .view-btn {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 0 8px;
+    height: 24px;
+    border-radius: var(--radius);
+    color: var(--text2);
+  }
+  .view-btn:hover,
+  .view-btn.on {
+    background: var(--hover);
+    color: var(--text);
   }
   .lang {
     padding: 0 8px;

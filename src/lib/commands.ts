@@ -134,6 +134,7 @@ export const commands: Command[] = [
       setZoom(tab().path, z)
     },
   })),
+  { id: 'viewMenu', label: 'viewMenu', keys: [], run: () => (app.viewPopup = !app.viewPopup) },
   { id: 'folderView', label: 'folderView', keys: [], run: () => cycleFolderView(tab()) },
   { id: 'treeExpandAll', label: 'treeExpandAll', keys: [], run: () => treeAll(tab(), true) },
   { id: 'treeCollapseAll', label: 'treeCollapseAll', keys: [], run: () => treeAll(tab(), false) },
