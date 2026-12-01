@@ -69,6 +69,8 @@ async function flush() {
       recent.add(k)
     }
     trim()
+  } catch {
+    // like a failed call: nothing cached, and the rest of the queue still goes out below
   } finally {
     for (const [k] of batch) inflight.delete(k)
     busy = false
