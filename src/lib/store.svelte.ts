@@ -1097,15 +1097,13 @@ export function setFolderScope(tab: Tab, scope: 'none' | 'this' | 'sub') {
   if (scope === 'none') {
     delete folderViews[k]
     delete zooms[k] // the default zoom applies again too (not setZoom: that would now hit an ancestor's entry)
-    applyFolderView(tab, tab.path)
-    return
+  } else {
+    const z = zoomOf(tab.path) // keep the zoom the folder was showing, e.g. an ancestor's
+    folderViews[k] = { sortKey: tab.sortKey, sortDir: tab.sortDir, view: viewOf(tab), groupBy: groupOf(tab), sub: scope === 'sub' }
+    setZoom(tab.path, z)
   }
-  const z = zoomOf(tab.path) // keep the zoom the folder was showing, e.g. an ancestor's
-  const v = viewOf(tab)
-  const g = groupOf(tab)
-  folderViews[k] = { sortKey: tab.sortKey, sortDir: tab.sortDir, view: v, groupBy: g, sub: scope === 'sub' }
-  Object.assign(tab, { remembered: k, viewMode: v, groupOverride: g })
-  setZoom(tab.path, z)
+  // every open tab at or under this folder (this one too) follows the change
+  for (const t of allTabs()) if (isInside(t.path, tab.path)) applyFolderView(t, t.path)
 }
 
 /** Put the tab back to the default view, sort and zoom (saved into its remembered view, if any). */
@@ -1120,7 +1118,9 @@ export function restoreView(tab: Tab) {
 /** Make the tab's current view, grouping, sort and zoom the default for folders without their own. */
 export function setDefaultView(tab: Tab) {
   if (tab.path === DRIVES || tab.path === TRASH) return
-  Object.assign(settings, { view: viewOf(tab), groupBy: groupOf(tab), sortKey: tab.sortKey, sortDir: tab.sortDir, zoom: zoomOf(tab.path) })
+  // "location" only exists in search results
+  const sortKey = tab.sortKey === 'location' ? 'name' : tab.sortKey
+  Object.assign(settings, { view: viewOf(tab), groupBy: groupOf(tab), sortKey, sortDir: tab.sortDir, zoom: zoomOf(tab.path) })
 }
 
 /** Write the tab's current sort / view / grouping into its remembered folder view, if it has one. */

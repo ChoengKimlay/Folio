@@ -89,8 +89,10 @@
   const showLocation = $derived((tab.searchActive || isTrash) && width > 640)
   const showType = $derived(width > 760)
   const showDate = $derived(width > 520)
-  // Folder sizes are never calculated on This PC or in the Recycle Bin
-  const showCounts = $derived(width > 900 && !isDrives && !isTrash)
+  // Folder sizes: never on This PC, in the Recycle Bin or for search results; with automatic sizes
+  // off, only once some were calculated (Alt+R), so folders don't all read `--`
+  const sizesShown = $derived(!isDrives && !isTrash && !tab.searchActive && (settings.autoSizes || tab.dirSizes.size > 0))
+  const showCounts = $derived(width > 900 && sizesShown)
   const tpl = $derived(
     ['minmax(140px, 1fr)', showLocation && 'var(--c-loc)', showDate && 'var(--c-mod)', showType && 'var(--c-type)', showCounts && 'var(--c-dirs) var(--c-files)', 'var(--c-size)']
       .filter(Boolean)
@@ -608,7 +610,7 @@
           {:else}
             <div class="tname">{shown(entry)}</div>
           {/if}
-          <div class="tsize">{!entry.isDir || isDrives || tab.dirSizes.has(entry.path) ? sizeLabel(entry) : isTrash ? '' : '--'}</div>
+          <div class="tsize">{!entry.isDir || isDrives || tab.dirSizes.has(entry.path) ? sizeLabel(entry) : sizesShown ? '--' : ''}</div>
         {:else}
           <div class="cell name">
             {#if tree}

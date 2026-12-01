@@ -1,6 +1,6 @@
 <script lang="ts">
   import { commands, keysOf, keyString } from '../commands'
-  import { fuzzy } from '../format'
+  import { fuzzy, makeMatcher } from '../format'
   import { t, type Key } from '../i18n.svelte'
   import { options, type Opt } from '../options'
   import { app, settings, THEMES, type Theme } from '../store.svelte'
@@ -105,11 +105,10 @@
   // focus the search box whenever the Options page appears (input is re-created on each switch)
   $effect(() => input?.focus())
 
-  const list = $derived(
-    commands
-      .filter((c) => c.label)
-      .filter((c) => !query.trim() || t(c.label!).toLowerCase().includes(query.trim().toLowerCase())),
-  )
+  const list = $derived.by(() => {
+    const m = makeMatcher(query)
+    return commands.filter((c) => c.label && (!m || m(t(c.label))))
+  })
 
   /** Give `ks` to command `id`, taking it away from any other command that had it. */
   function assign(id: string, ks: string) {
