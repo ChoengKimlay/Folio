@@ -859,8 +859,8 @@ export function selectRange(tab: Tab, to: string, additive = false) {
 
 // ------------------------------------------------------------------ search & sizes
 
-// Seeded from the clock so ids stay unique across a page reload while an old search still runs.
-let searchSeq = Date.now()
+// Random base: ids must not collide across windows or a reload (the backend and its events are shared).
+let searchSeq = Math.floor(Math.random() * 2 ** 52)
 
 export async function startSearch(tab: Tab, query: string) {
   if (!query.trim() || tab.path === DRIVES) return
@@ -877,7 +877,7 @@ export async function startSearch(tab: Tab, query: string) {
 }
 
 export function stopSearch(tab: Tab) {
-  if (tab.searchRunning) api.searchCancel().catch(() => {})
+  if (tab.searchRunning) api.searchCancel(tab.searchId).catch(() => {})
   tab.searchActive = false
   tab.searchRunning = false
   tab.searchResults = []

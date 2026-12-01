@@ -66,7 +66,7 @@ export const api = {
   terminal: (path: string) => invoke<void>('open_terminal', { path }),
   searchStart: (id: number, root: string, query: string, includeHidden: boolean) =>
     invoke<void>('search_start', { id, root, query, includeHidden }),
-  searchCancel: () => invoke<void>('search_cancel'),
+  searchCancel: (id: number) => invoke<void>('search_cancel', { id }),
   folderSize: (path: string) => invoke<DirSize>('folder_size', { path }),
   dirSizesStart: (paths: string[]) => invoke<number>('dir_sizes_start', { paths }),
   dirSizesCancel: () => invoke<void>('dir_sizes_cancel'),

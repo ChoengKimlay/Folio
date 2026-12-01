@@ -71,8 +71,9 @@ pub fn search_start(app: AppHandle, state: State<'_, AppState>, id: u64, root: S
 }
 
 #[tauri::command]
-pub fn search_cancel(state: State<'_, AppState>) {
-    state.search_gen.fetch_add(1, Ordering::SeqCst);
+/// Cancels only search `id`: a cancel that reaches us after a newer `search_start` must not kill that search.
+pub fn search_cancel(state: State<'_, AppState>, id: u64) {
+    let _ = state.search_gen.compare_exchange(id, 0, Ordering::SeqCst, Ordering::SeqCst);
 }
 
 // ---------------------------------------------------------------- folder sizes
