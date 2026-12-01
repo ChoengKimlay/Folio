@@ -5,7 +5,7 @@ use serde::Serialize;
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::path::Path;
-use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender, TryRecvError};
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, SendError, Sender, TryRecvError};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -451,7 +451,10 @@ unsafe fn worker_main(rx: Receiver<Req>, ready: Sender<R<isize>>, busy: Arc<Atom
                         busy.store(now_ms(), Ordering::SeqCst);
                         let r = take_listing(&mut held, hwnd, paths, background);
                         busy.store(0, Ordering::SeqCst);
-                        let _ = reply.send(r);
+                        // the waiter gave up (WAIT_CAP): nobody will close this menu, so drop it now
+                        if let Err(SendError(Ok(m))) = reply.send(r) {
+                            held.retain(|h| h.token != m.token);
+                        }
                     }
                     Req::Invoke { token, id, owner, at, reply } => {
                         let r = match held.iter_mut().find(|h| h.token == token && h.closed.is_none()) {
