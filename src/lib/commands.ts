@@ -75,7 +75,7 @@ export const commands: Command[] = [
   { id: 'toggleCheckboxes', label: 'toggleCheckboxes', keys: [], run: () => (settings.checkboxes = !settings.checkboxes) },
   { id: 'fitColumns', label: 'fitColumns', keys: ['Ctrl+='], run: () => ui.fitColumns[app.activePane]() },
   { id: 'fullscreen', label: 'fullscreen', keys: ['F11'], run: toggleFullscreen },
-  { id: 'typesPopup', label: 'typesPopup', keys: ['Alt+T'], run: typesPopup },
+  { id: 'typesPopup', label: 'typesPopup', keys: ['Alt+T'], run: () => typesPopup() },
   { id: 'foldersPopup', label: 'foldersPopup', keys: ['Alt+ArrowDown'], run: () => {
     const r = document.querySelector('.pane.active .crumbs, .pane.active .addr')?.getBoundingClientRect()
     foldersPopup(tab(), tab().path, r?.left ?? 200, r?.bottom ?? 100)
@@ -210,8 +210,11 @@ function cycleGroup() {
 
 export const DIR_ORDER_LABEL = { first: 'dirFirst', last: 'dirLast', mixed: 'dirMixed' } as const
 
-/** FilePilot's type dropdown: show or hide each file type in this folder. Stays open while toggling. */
-function typesPopup() {
+/**
+ * FilePilot's type dropdown: show or hide each file type in this folder. Stays open while toggling.
+ * `at`: open downward from there (the Type column's funnel) instead of above the footer filter.
+ */
+export function typesPopup(at?: { x: number; y: number }) {
   const tb = tab()
   const counts = new Map<string, number>()
   for (const e of tb.entries) {
@@ -238,6 +241,10 @@ function typesPopup() {
       run: () => flip(k),
     })),
   ]
+  if (at) {
+    app.menu = { ...at, items }
+    return
+  }
   // The filter box sits in the pane footer, so the menu opens above it
   const r = document.querySelector('.pane.active .filter')?.getBoundingClientRect()
   app.menu = r ? { x: r.left, y: r.top - 4, items, up: true } : { x: 200, y: 100, items }
@@ -547,14 +554,17 @@ export function runCommand(id: string) {
   commands.find((c) => c.id === id)?.run()
 }
 
+/** A menu item that runs an existing command, with its label and shortcut. */
+export function commandItem(id: string, icon?: GlyphName, checked?: () => boolean): Exclude<MenuItem, 'sep'> {
+  const c = commands.find((x) => x.id === id)!
+  // deferred: a command that opens its own menu (Layouts…) would land in this one while it closes
+  return { label: t(c.label!), icon, checked, hint: shortcutFor(id), run: () => setTimeout(c.run) }
+}
+
 /** ☰ main menu: existing commands with their shortcuts, opened under the clicked button. */
 export function mainMenu(e: MouseEvent) {
   const r = (e.currentTarget as HTMLElement).getBoundingClientRect()
-  const item = (id: string, icon?: GlyphName, checked?: () => boolean): MenuItem => {
-    const c = commands.find((x) => x.id === id)!
-    // deferred: a command that opens its own menu (Layouts…) would land in this one while it closes
-    return { label: t(c.label!), icon, checked, hint: shortcutFor(id), run: () => setTimeout(c.run) }
-  }
+  const item = commandItem
   app.menu = { x: r.left, y: r.bottom, items: [
     item('palette', 'search'),
     item('settings', 'gear'),

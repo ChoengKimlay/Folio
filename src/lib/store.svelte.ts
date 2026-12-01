@@ -518,6 +518,13 @@ export function goForward(tab: Tab) {
   tab.hIndex++
   navigate(tab, tab.history[tab.hIndex], { push: false })
 }
+/** Jump to entry `i` of the tab's history (the ▾ history menu). */
+export function goToHistory(tab: Tab, i: number) {
+  if (i < 0 || i >= tab.history.length || i === tab.hIndex) return
+  const from = tab.path
+  tab.hIndex = i
+  navigate(tab, tab.history[i], { push: false, select: childOf(tab.history[i], from) })
+}
 export function goUp(tab: Tab) {
   const p = parent(tab.path)
   if (p) navigate(tab, p, { select: tab.path })

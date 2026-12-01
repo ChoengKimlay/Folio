@@ -3,12 +3,12 @@
   import { t } from '../i18n.svelte'
   import { DRIVES, TRASH, basename, crumbs, isRoot, samePath } from '../paths'
   import {
-    addTab, app, closeTab, closeTabs, duplicateTab, goBack, goForward, goToInput, goUp, moveTab, navigate, panes, refresh,
+    addTab, app, closeTab, closeTabs, duplicateTab, goBack, goForward, goToHistory, goToInput, goUp, moveTab, navigate, panes,
     reopenTab, type MenuItem, splitPane, closePane, bookmarks, folderScope, inheritedFrom, restoreView, setDefaultView,
     setFolderScope, toggleBookmark, selectTab, settings, startSearch, stopSearch, topPanes, ui, updateTitle, viewOf, type Pane,
   } from '../store.svelte'
   import FileList from './FileList.svelte'
-  import { foldersPopup, mainMenu, runCommand, withKey } from '../commands'
+  import { commandItem, foldersPopup, mainMenu, runCommand, withKey } from '../commands'
   import Glyph, { type GlyphName } from './Glyph.svelte'
   import Icon from './Icon.svelte'
 
@@ -204,6 +204,33 @@
     ] }
   }
 
+  /** ▾ next to back / forward: this tab's history, most recent first, the current entry checked. */
+  function historyMenu(e: MouseEvent) {
+    const r = (e.currentTarget as HTMLElement).getBoundingClientRect()
+    const items = tab.history.map((p, i): MenuItem => ({
+      label: p === DRIVES ? t('thisPC') : p === TRASH ? t('recycleBin') : nameOf(p),
+      icon: tabGlyph(p),
+      hint: p === DRIVES || p === TRASH ? undefined : p,
+      checked: i === tab.hIndex,
+      run: () => goToHistory(tab, i),
+    }))
+    app.menu = { x: r.left, y: r.bottom, items: items.reverse() }
+  }
+
+  /** ⋮ at the end of the toolbar: existing commands for this folder. */
+  function moreMenu(e: MouseEvent) {
+    const r = (e.currentTarget as HTMLElement).getBoundingClientRect()
+    app.menu = { x: r.right, y: r.bottom, items: [
+      commandItem('refresh', 'refresh'),
+      commandItem('copyPath', 'link'),
+      'sep',
+      { ...commandItem('newTab', 'tab'), label: t('openNewTab') },
+      commandItem('splitRight', 'split'),
+      'sep',
+      commandItem('calcSizes', 'chart'),
+    ] }
+  }
+
   const cr = $derived(crumbs(tab.path))
 
   // ---------------------------------------------------------------- footer counts
@@ -273,10 +300,13 @@
     <button class="icon-btn" disabled={!tab.canBack} onclick={() => goBack(tab)} title="{t('back')} (Alt+←)"><Glyph name="back" /></button>
     <button class="icon-btn" disabled={!tab.canFwd} onclick={() => goForward(tab)} title="{t('forward')} (Alt+→)"><Glyph name="forward" /></button>
     <button class="icon-btn" disabled={tab.path === DRIVES} onclick={() => goUp(tab)} title="{t('goUp')} (Alt+↑)"><Glyph name="up" /></button>
-    <button class="icon-btn" onclick={() => refresh(tab)} title="{t('refresh')} (F5)"><Glyph name="refresh" /></button>
+    <!-- history has one entry exactly when there is neither back nor forward -->
+    <button class="icon-btn hist" disabled={!tab.canBack && !tab.canFwd} onclick={historyMenu} title={t('historyMenu')} aria-label={t('historyMenu')}><Glyph name="down" size={14} /></button>
+    <span class="vsep"></span>
     {#if !special}
       <button class="icon-btn" class:on={scope === 'this' || scope === 'sub'} onclick={scopeMenu} title={withKey(scopeTip, 'folderView')}><Glyph name={scope === 'none' ? 'lockOpen' : 'lock'} /></button>
-      <button class="icon-btn" class:on={marked} onclick={() => toggleBookmark(tab.path)} title={withKey(t(marked ? 'bookmarkRemove' : 'bookmarkAdd'), 'bookmarkAdd')}><Glyph name="star" /></button>
+      <button class="icon-btn" class:on={marked} onclick={() => toggleBookmark(tab.path)} title={withKey(t(marked ? 'bookmarkRemove' : 'bookmarkAdd'), 'bookmarkAdd')}><Glyph name="bookmark" /></button>
+      <span class="vsep"></span>
     {/if}
 
     {#if editing}
@@ -290,12 +320,13 @@
             <button class="sep" onclick={(e) => { const r = e.currentTarget.getBoundingClientRect(); foldersPopup(tab, up, r.left, r.bottom) }} title={t('foldersPopup')}><Glyph name="chevron" size={12} /></button>
           {/if}
           <button class="crumb" data-drop={c.path !== DRIVES ? c.path : undefined} onclick={() => navigate(tab, c.path)}>
-            {#if i === 0}<Glyph name="pc" size={14} />{#if cr.length === 1}&nbsp;{t('thisPC')}{/if}{:else if c.path === TRASH}{t('recycleBin')}{:else}{c.label}{/if}
+            {#if i === 0}<Glyph name="pc" size={14} />&nbsp;{t('thisPC')}{:else if c.path === TRASH}{t('recycleBin')}{:else}{c.label}{/if}
           </button>
         {/each}
         <button class="sep" onclick={(e) => { const r = e.currentTarget.getBoundingClientRect(); foldersPopup(tab, tab.path, r.left, r.bottom) }} title={t('foldersPopup') + ' (Alt+↓)'}><Glyph name="chevron" size={12} /></button>
       </div>
     {/if}
+    <button class="icon-btn" onclick={moreMenu} title={t('moreActions')} aria-label={t('moreActions')}><Glyph name="vdots" /></button>
   </div>
 
   {#if tab.searchActive}
@@ -428,19 +459,25 @@
     border-bottom: 1px solid var(--border);
     flex: none;
   }
+  .vsep {
+    width: 1px;
+    height: 20px;
+    margin: 0 6px;
+    background: var(--border);
+    flex: none;
+  }
+  .hist {
+    width: 20px;
+  }
+  /* the edit input keeps the global field style; the crumbs are plain text buttons */
   .addr {
     flex: 1;
     min-width: 90px;
-    margin: 0 6px;
     height: calc(var(--fs) * 2.4);
   }
   .crumbs {
     display: flex;
     align-items: center;
-    background: var(--bg2);
-    border: 1px solid var(--border);
-    border-radius: var(--radius);
-    padding: 0 4px;
     overflow: hidden;
     white-space: nowrap;
     cursor: text;

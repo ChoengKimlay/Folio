@@ -12,7 +12,7 @@
     selectByPattern, invertSelection, setPaneCount, splitPane, closePane, evenPanes, openWindow, restoreItems, purgeItems, pasteShortcuts, type GroupBy, zoomOf, setZoom, viewOf, groupOf, setView,
     setGroup, setSort, rememberView, toggleTree, cycleFolderView, folderScope, type ViewMode,
   } from '../store.svelte'
-  import { collapseGroups, duplicate, GROUP_LABEL, gridInfo, nativeMenu, shortcutFor, zoomBy } from '../commands'
+  import { collapseGroups, duplicate, GROUP_LABEL, gridInfo, nativeMenu, shortcutFor, typesPopup, withKey, zoomBy } from '../commands'
   import { isWin, samePath, TRASH } from '../paths'
   import FileIcon from './FileIcon.svelte'
   import { thumb, UNSAFE } from '../thumbs.svelte'
@@ -93,8 +93,11 @@
   // off, only once some were calculated (Alt+R), so folders don't all read `--`
   const sizesShown = $derived(!isDrives && !isTrash && !tab.searchActive && (settings.autoSizes || tab.dirSizes.size > 0))
   const showCounts = $derived(width > 900 && sizesShown)
+  // leading checkbox column; the header's box selects all / none of the shown items
+  const pick = $derived(settings.checkboxes && !isDrives)
+  const picked = $derived(pick && !grid ? tab.view.reduce((n, e) => n + +tab.selected.has(e.path), 0) : 0)
   const tpl = $derived(
-    ['minmax(140px, 1fr)', showLocation && 'var(--c-loc)', showDate && 'var(--c-mod)', showType && 'var(--c-type)', showCounts && 'var(--c-dirs) var(--c-files)', 'var(--c-size)']
+    [pick && 'auto', 'minmax(140px, 1fr)', showLocation && 'var(--c-loc)', showDate && 'var(--c-mod)', showType && 'var(--c-type)', showCounts && 'var(--c-dirs) var(--c-files)', 'var(--c-size)']
       .filter(Boolean)
       .join(' '),
   )
@@ -531,22 +534,50 @@
   style="--rowh:{rowH}px; --tilew:{tileW}px; --tileh:{tileH}px; --c-mod:{settings.cols.modified}px; --c-type:{settings.cols.type}px; --c-size:{settings.cols.size}px; --c-loc:{settings.cols.location}px; --c-dirs:{settings.cols.dirs}px; --c-files:{settings.cols.files}px; --tpl:{tpl}"
 >
   {#if !grid}
+    <!-- the resize handle on each cell's left edge also draws the separator before it -->
+    {#snippet head(label: string, key: SortKey | null, col: keyof typeof settings.cols | null, num = false)}
+      <div class="cell" class:num>
+        {#if col}<span class="rz" onpointerdown={(e) => resizeCol(e, col)}></span>{/if}
+        {#if key}
+          <button class="hl" onclick={() => sortBy(key)} title={label}><span class="ellipsis">{label}</span><i>{sortMark(key)}</i></button>
+        {:else}
+          <span class="hl" title={label}><span class="ellipsis">{label}</span></span>
+        {/if}
+        {#if key === 'type' && !isDrives}
+          <button
+            class="funnel"
+            class:on={tab.hiddenTypes.size > 0}
+            onclick={(e) => { const r = e.currentTarget.parentElement!.getBoundingClientRect(); typesPopup({ x: r.left, y: r.bottom }) }}
+            title={withKey(t('typesPopup'), 'typesPopup')}
+            aria-label={t('typesPopup')}
+          ><span><Glyph name="funnel" size={16} /></span></button>
+        {/if}
+      </div>
+    {/snippet}
     <div class="header row" class:loc={showLocation} style="height:{baseRow}px">
-      <button class="cell name" onclick={() => sortBy('name')}>{t('name')} <i>{sortMark('name')}</i></button>
-      {#if showLocation}
-        <button class="cell" onclick={() => sortBy('location')}><span class="rz" onpointerdown={(e) => resizeCol(e, 'location')}></span>{t(isTrash ? 'originalLocation' : 'location')} <i>{sortMark('location')}</i></button>
+      {#if pick}
+        <div class="cell">
+          <input
+            type="checkbox"
+            class="pick"
+            checked={picked > 0 && picked === tab.view.length}
+            {@attach (n) => { n.indeterminate = picked > 0 && picked < tab.view.length }}
+            disabled={!tab.view.length}
+            onclick={() => (picked === tab.view.length ? (tab.selected = new Set()) : selectAll(tab))}
+            aria-label={t('selectAll')}
+            title={t('selectAll')}
+          />
+        </div>
       {/if}
-      {#if showDate}
-        <button class="cell" onclick={() => sortBy('modified')}><span class="rz" onpointerdown={(e) => resizeCol(e, 'modified')}></span>{t(isTrash ? 'dateDeleted' : 'modified')} <i>{sortMark('modified')}</i></button>
-      {/if}
-      {#if showType}
-        <button class="cell" onclick={() => sortBy('type')}><span class="rz" onpointerdown={(e) => resizeCol(e, 'type')}></span>{t('type')} <i>{sortMark('type')}</i></button>
-      {/if}
+      {@render head(t('name'), 'name', null)}
+      {#if showLocation}{@render head(t(isTrash ? 'originalLocation' : 'location'), 'location', 'location')}{/if}
+      {#if showDate}{@render head(t(isTrash ? 'dateDeleted' : 'modified'), 'modified', 'modified')}{/if}
+      {#if showType}{@render head(t('type'), 'type', 'type')}{/if}
       {#if showCounts}
-        <div class="cell num"><span class="rz" onpointerdown={(e) => resizeCol(e, 'dirs')}></span>{t('folders')}</div>
-        <div class="cell num"><span class="rz" onpointerdown={(e) => resizeCol(e, 'files')}></span>{t('files')}</div>
+        {@render head(t('folders'), null, 'dirs', true)}
+        {@render head(t('files'), null, 'files', true)}
       {/if}
-      <button class="cell num" onclick={() => sortBy('size')}><span class="rz" onpointerdown={(e) => resizeCol(e, 'size')}></span>{t('size')} <i>{sortMark('size')}</i></button>
+      {@render head(t('size'), 'size', 'size', true)}
     </div>
   {/if}
 
@@ -612,6 +643,11 @@
           {/if}
           <div class="tsize">{!entry.isDir || isDrives || tab.dirSizes.has(entry.path) ? sizeLabel(entry) : sizesShown ? '--' : ''}</div>
         {:else}
+          {#if pick}
+            <div class="cell box">
+              <input type="checkbox" class="pick" checked={sel} onpointerdown={(e) => e.stopPropagation()} onclick={(e) => { e.stopPropagation(); toggleOne(entry) }} aria-label={entry.name} />
+            </div>
+          {/if}
           <div class="cell name">
             {#if tree}
               <span class="indent" style="width:{depthOf(entry) * 18}px"></span>
@@ -620,9 +656,6 @@
               {:else}
                 <span class="twisty"></span>
               {/if}
-            {/if}
-            {#if settings.checkboxes && !isDrives}
-              <input type="checkbox" class="pick" checked={sel} onpointerdown={(e) => e.stopPropagation()} onclick={(e) => { e.stopPropagation(); toggleOne(entry) }} aria-label={entry.name} />
             {/if}
             <FileIcon {entry} kind={kindFor(entry)} size={Math.round(settings.fontSize * 1.35 * Math.max(1, zoom))} />
             {#if tab.renaming === entry.path}
@@ -705,30 +738,75 @@
     color: var(--text2);
     font-size: 0.92em;
   }
+  /* not overflow:hidden: the resize handle reaches into the gap before the cell */
   .header .cell {
     position: relative;
-    text-align: left;
+    height: 100%;
+    display: flex;
+    align-items: center;
+  }
+  .hl {
+    flex: 1;
+    min-width: 0;
     height: 100%;
     display: flex;
     align-items: center;
     gap: 4px;
-    white-space: nowrap;
+    text-align: left;
     overflow: hidden;
   }
-  .header .cell:hover {
+  button.hl:hover {
     color: var(--text);
   }
+  /* generous line box so stacked Khmer glyphs are not clipped by the ellipsis */
+  .hl .ellipsis {
+    line-height: 2.2;
+  }
+  /* sort arrow at the right end of the cell */
   .header i {
+    margin-left: auto;
+    flex: none;
     font-style: normal;
     font-size: 0.7em;
     color: var(--accent);
   }
-  .header .num {
-    justify-content: flex-end;
+  .header .num .ellipsis {
+    margin-left: auto;
   }
+  .header .num i {
+    margin-left: 0;
+  }
+  /* Type filter toggle (list-toolbar style, sized to the header): grey circle on hover, accent when a type is hidden */
+  .funnel {
+    width: 28px;
+    height: 100%;
+    flex: none;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--text3);
+  }
+  .funnel span {
+    width: 26px;
+    height: 26px;
+    border-radius: 50%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .funnel:hover span {
+    background: var(--hover);
+  }
+  .funnel.on {
+    color: var(--accent);
+  }
+  .funnel.on span {
+    background: color-mix(in srgb, var(--accent) 15%, transparent);
+  }
+  /* 8px handle centred on the 8px column gap; its line is the header separator */
   .rz {
     position: absolute;
-    left: -6px;
+    left: -8px;
     top: 0;
     bottom: 0;
     width: 8px;
@@ -737,7 +815,7 @@
   .rz::after {
     content: '';
     position: absolute;
-    left: 3px;
+    left: 4px;
     top: 25%;
     bottom: 25%;
     width: 1px;
@@ -812,6 +890,9 @@
     flex: 1;
     min-width: 0;
     line-height: var(--tileh);
+  }
+  .box {
+    display: flex;
   }
   .pick {
     margin: 0;
