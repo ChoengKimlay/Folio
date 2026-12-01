@@ -88,7 +88,8 @@
   const showLocation = $derived((tab.searchActive || isTrash) && width > 640)
   const showType = $derived(width > 760)
   const showDate = $derived(width > 520)
-  const showCounts = $derived(width > 900)
+  // Folder sizes are never calculated on This PC or in the Recycle Bin
+  const showCounts = $derived(width > 900 && !isDrives && !isTrash)
   const tpl = $derived(
     ['minmax(140px, 1fr)', showLocation && 'var(--c-loc)', showDate && 'var(--c-mod)', showType && 'var(--c-type)', showCounts && 'var(--c-dirs) var(--c-files)', 'var(--c-size)']
       .filter(Boolean)
@@ -437,8 +438,10 @@
     settings.cols.type = w(v.map(typeLabel), 60)
     settings.cols.size = w(v.map(sizeLabel), 60)
     // Header text included: counts are short, the Khmer header is not
-    settings.cols.dirs = w([t('folders'), ...v.map((e) => countLabel(e, 'dirs'))], 60)
-    settings.cols.files = w([t('files'), ...v.map((e) => countLabel(e, 'files'))], 60)
+    if (showCounts) {
+      settings.cols.dirs = w([t('folders'), ...v.map((e) => countLabel(e, 'dirs'))], 60)
+      settings.cols.files = w([t('files'), ...v.map((e) => countLabel(e, 'files'))], 60)
+    }
     if (tab.searchActive) settings.cols.location = w(v.map((e) => parent(e.path) ?? ''), 90)
   }
 
@@ -597,7 +600,7 @@
           {:else}
             <div class="tname">{shown(entry)}</div>
           {/if}
-          <div class="tsize">{entry.isDir && !tab.dirSizes.has(entry.path) ? '--' : sizeLabel(entry)}</div>
+          <div class="tsize">{!entry.isDir || isDrives || tab.dirSizes.has(entry.path) ? sizeLabel(entry) : isTrash ? '' : '--'}</div>
         {:else}
           <div class="cell name">
             {#if tree}
