@@ -143,7 +143,7 @@ fn volume(root: &str) -> (String, &'static str) {
     use windows::Win32::Storage::FileSystem::{GetDriveTypeW, GetVolumeInformationW};
     let root = HSTRING::from(root);
     let kind = kind_name(unsafe { GetDriveTypeW(&root) });
-    // Network and CD drives can block for seconds here, or report "no disk".
+    // Skipped for network and CD drives: the volume lookup can stall on an offline share or report "no disk".
     if kind == "network" || kind == "cd" {
         return (String::new(), kind);
     }

@@ -227,7 +227,8 @@ export class Tab {
     const order = settings.dirOrder
     const sz = (e: Entry) => (e.isDir ? (sizes.get(e.path) ?? -1) : e.size)
     const tree = viewOf(this) === 'tree' && !this.searchActive
-    const group = this.path === DRIVES || tree ? null : groupFn(groupOf(this))
+    const drives = this.path === DRIVES
+    const group = drives || tree ? null : groupFn(groupOf(this))
     const arrange = (items: Entry[]) =>
       items.filter(keep).sort((a, b) => {
         if (group) {
@@ -243,7 +244,8 @@ export class Tab {
           case 'type': r = collator.compare(a.ext, b.ext); break
           case 'location': r = collator.compare(a.origin ?? a.path, b.origin ?? b.path); break
         }
-        if (r === 0) r = collator.compare(a.name, b.name)
+        // This PC: drives keep letter order (Explorer, File Pilot) though they show volume names
+        if (r === 0) r = drives ? collator.compare(a.path, b.path) : collator.compare(a.name, b.name)
         return r * d
       })
     const list = arrange(src.filter((e) => !m || m(e.name)))
