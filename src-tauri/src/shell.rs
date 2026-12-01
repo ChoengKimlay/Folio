@@ -5,20 +5,24 @@ use std::collections::HashMap;
 use std::ffi::c_void;
 use std::path::Path;
 use windows::core::{Interface, HSTRING, PCSTR, PCWSTR};
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, SIZE, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     ClientToScreen, CreateCompatibleDC, DeleteDC, DeleteObject, GetDIBits, GetObjectW, BITMAP, BITMAPINFO,
     BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP, HGDIOBJ,
 };
-use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_NORMAL, FILE_FLAGS_AND_ATTRIBUTES};
+use windows::Win32::Storage::FileSystem::{
+    GetFileAttributesW, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_OFFLINE,
+    FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS, FILE_FLAGS_AND_ATTRIBUTES, INVALID_FILE_ATTRIBUTES,
+};
 use windows::Win32::System::Com::{CoInitializeEx, CoTaskMemFree, CoUninitialize, COINIT_APARTMENTTHREADED};
 use windows::Win32::UI::Controls::{IImageList, ILD_TRANSPARENT};
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::{
-    DefSubclassProc, ILFindLastID, IContextMenu, IContextMenu3, IShellFolder, RemoveWindowSubclass,
-    SHBindToParent, SHGetFileInfoW, SHGetImageList, SHParseDisplayName, SetWindowSubclass, CMF_EXPLORE,
-    CMF_EXTENDEDVERBS, CMF_NORMAL, CMINVOKECOMMANDINFO, CMINVOKECOMMANDINFOEX, CMIC_MASK_PTINVOKE, SHFILEINFOW,
-    SHGFI_SYSICONINDEX, SHGFI_USEFILEATTRIBUTES, SHIL_EXTRALARGE,
+    DefSubclassProc, ILFindLastID, IContextMenu, IContextMenu3, IShellFolder, IShellItemImageFactory,
+    RemoveWindowSubclass, SHBindToParent, SHCreateItemFromParsingName, SHGetFileInfoW, SHGetImageList,
+    SHParseDisplayName, SetWindowSubclass, CMF_EXPLORE, CMF_EXTENDEDVERBS, CMF_NORMAL, CMINVOKECOMMANDINFO,
+    CMINVOKECOMMANDINFOEX, CMIC_MASK_PTINVOKE, SHFILEINFOW, SHGFI_SYSICONINDEX, SHGFI_USEFILEATTRIBUTES,
+    SHIL_EXTRALARGE, SIIGBF_BIGGERSIZEOK, SIIGBF_THUMBNAILONLY,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreatePopupMenu, DestroyIcon, DestroyMenu, GetIconInfo, TrackPopupMenuEx, ICONINFO, SW_SHOWNORMAL,
@@ -232,6 +236,78 @@ unsafe fn icon_rgba(icon: windows::Win32::UI::WindowsAndMessaging::HICON) -> Opt
     px.map(|px| (w as u32, h as u32, px))
 }
 
+// ---------------------------------------------------------------- thumbnails
+
+/// Shell thumbnails as PNG data URLs, keyed by path. Folders get Windows' folder-with-contents
+/// picture; files without a real thumbnail are left out (the UI keeps their type icon).
+#[tauri::command]
+pub async fn thumbnails(paths: Vec<String>, size: u32) -> R<HashMap<String, String>> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let com = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        let mut out = HashMap::new();
+        for p in paths {
+            if let Some(png) = unsafe { thumb_png(&p, size) } {
+                let url = format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(png));
+                out.insert(p, url);
+            }
+        }
+        if com.is_ok() {
+            unsafe { CoUninitialize() };
+        }
+        Ok(out)
+    })
+    .await
+    .map_err(es)?
+}
+
+unsafe fn thumb_png(path: &str, size: u32) -> Option<Vec<u8>> {
+    let hpath = HSTRING::from(path);
+    let attrs = GetFileAttributesW(&hpath);
+    // Cloud placeholders: asking for a thumbnail must never download the file
+    if attrs == INVALID_FILE_ATTRIBUTES || attrs & (FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS.0 | FILE_ATTRIBUTE_OFFLINE.0) != 0 {
+        return None;
+    }
+    let flags = if attrs & FILE_ATTRIBUTE_DIRECTORY.0 != 0 { SIIGBF_BIGGERSIZEOK } else { SIIGBF_BIGGERSIZEOK | SIIGBF_THUMBNAILONLY };
+    let factory: IShellItemImageFactory = SHCreateItemFromParsingName(&hpath, None).ok()?;
+    let side = size.min(1024) as i32;
+    let bmp = factory.GetImage(SIZE { cx: side, cy: side }, flags).ok()?;
+    let mut bm = BITMAP::default();
+    GetObjectW(HGDIOBJ(bmp.0), std::mem::size_of::<BITMAP>() as i32, Some(&mut bm as *mut _ as *mut c_void));
+    let (w, h) = (bm.bmWidth, bm.bmHeight.abs());
+    let dc = CreateCompatibleDC(None);
+    let px = if w > 0 && h > 0 { bitmap_bits(dc, bmp, w, h) } else { None };
+    let _ = DeleteDC(dc);
+    let _ = DeleteObject(HGDIOBJ(bmp.0));
+    let mut px = px?;
+    // Bitmaps without an alpha channel come back all-zero alpha: they are opaque
+    if px.chunks_exact(4).all(|p| p[3] == 0) {
+        for p in px.chunks_exact_mut(4) {
+            p[3] = 255;
+        }
+    }
+    unpremultiply_bgra(&mut px);
+    let mut png = Vec::new();
+    let mut enc = png::Encoder::new(&mut png, w as u32, h as u32);
+    enc.set_color(png::ColorType::Rgba);
+    enc.set_depth(png::BitDepth::Eight);
+    enc.write_header().ok()?.write_image_data(&px).ok()?;
+    Some(png)
+}
+
+/// Premultiplied BGRA (what the shell hands out) -> straight RGBA, in place.
+/// Without this, half-transparent edges come out with dark fringes.
+fn unpremultiply_bgra(px: &mut [u8]) {
+    for p in px.chunks_exact_mut(4) {
+        p.swap(0, 2);
+        let a = p[3] as u32;
+        if a != 0 && a != 255 {
+            for c in &mut p[..3] {
+                *c = ((*c as u32 * 255 + a / 2) / a).min(255) as u8;
+            }
+        }
+    }
+}
+
 // ---------------------------------------------------------------- shortcuts
 
 /// "Paste as shortcut": create a .lnk in `dir` for each target. Never replaces an existing file.
@@ -283,4 +359,21 @@ pub async fn create_shortcuts(targets: Vec<String>, dir: String) -> R<Vec<String
     })
     .await
     .map_err(es)?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bgra_premultiplied_to_rgba() {
+        // half-transparent pure blue, premultiplied BGRA
+        let mut px = vec![128u8, 0, 0, 128];
+        unpremultiply_bgra(&mut px);
+        assert_eq!(px, vec![0, 0, 255, 128]);
+        // fully transparent stays zero, no divide by zero
+        let mut z = vec![0u8, 0, 0, 0];
+        unpremultiply_bgra(&mut z);
+        assert_eq!(z, vec![0, 0, 0, 0]);
+    }
 }

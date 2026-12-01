@@ -62,6 +62,8 @@ pub fn run() {
             #[cfg(windows)]
             shell::file_icons,
             #[cfg(windows)]
+            shell::thumbnails,
+            #[cfg(windows)]
             shell::create_shortcuts,
             #[cfg(windows)]
             recycle::bin_list,

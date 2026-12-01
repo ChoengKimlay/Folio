@@ -81,6 +81,8 @@ export const api = {
     invoke<void>('shell_menu', { paths, x, y, extended }),
   /** Keys are ".ext" or a full path; values are PNG data URLs. Windows only. */
   fileIcons: (keys: string[]) => invoke<Record<string, string>>('file_icons', { keys }),
+  /** Shell thumbnails (folders: Windows' contents preview) as PNG data URLs; paths with none are absent. Windows only. */
+  thumbnails: (paths: string[], size: number) => invoke<Record<string, string>>('thumbnails', { paths, size }),
   /** Make "<name> - Shortcut.lnk" files in `dir`. Windows only. */
   createShortcuts: (targets: string[], dir: string) => invoke<string[]>('create_shortcuts', { targets, dir }),
   binList: () => invoke<BinItem[]>('bin_list'),

@@ -15,6 +15,7 @@
   import { collapseGroups, duplicate, GROUP_LABEL, gridInfo, nativeMenu, shortcutFor, zoomBy } from '../commands'
   import { isWin, samePath, TRASH } from '../paths'
   import FileIcon from './FileIcon.svelte'
+  import { thumb } from '../thumbs.svelte'
   import Glyph from './Glyph.svelte'
 
   let { tab, paneIdx }: { tab: Tab; paneIdx: number } = $props()
@@ -588,8 +589,14 @@
             <span class="ellipsis lname">{shown(entry)}</span>
           {/if}
         {:else if grid}
+          <!-- tile minus its 6px gap and 2 x 6px padding -->
+          {@const shell = settings.nativeIcons ? thumb(entry, tileW - 18) : ''}
           <div class="thumb">
-            {#if IMAGE_PREVIEW.has(entry.ext)}
+            {#if shell}
+              <img class="shell" src={shell} alt="" decoding="async" draggable="false" />
+            {:else if shell === undefined}
+              <FileIcon {entry} kind={kindFor(entry)} size={Math.round(settings.fontSize * 3.6 * zoom)} />
+            {:else if IMAGE_PREVIEW.has(entry.ext)}
               <img src={fileSrc(entry.path)} alt="" loading="lazy" decoding="async" draggable="false" />
             {:else}
               <FileIcon {entry} kind={kindFor(entry)} size={Math.round(settings.fontSize * 3.6 * zoom)} />
@@ -964,6 +971,12 @@
     max-height: 100%;
     object-fit: contain;
     border-radius: 4px;
+  }
+  /* shell thumbnails fill the tile, as in File Pilot */
+  .thumb img.shell {
+    width: 100%;
+    height: 100%;
+    border-radius: 0;
   }
   .tname {
     width: 100%;
