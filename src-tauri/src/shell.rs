@@ -6,10 +6,11 @@ use std::collections::HashMap;
 use std::ffi::c_void;
 use std::path::Path;
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender, TryRecvError};
-use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use windows::core::{w, Interface, HSTRING, PCSTR, PCWSTR, PSTR, PWSTR};
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, SIZE, WPARAM};
+use windows::Win32::Foundation::{HMODULE, HWND, LPARAM, LRESULT, POINT, SIZE, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     ClientToScreen, CreateCompatibleDC, DeleteDC, DeleteObject, GetDIBits, GetObjectW, BITMAP, BITMAPINFO,
     BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP, HGDIOBJ,
@@ -20,13 +21,14 @@ use windows::Win32::Storage::FileSystem::{
     FILE_FLAGS_AND_ATTRIBUTES, INVALID_FILE_ATTRIBUTES,
 };
 use windows::Win32::System::Com::{CoInitializeEx, CoTaskMemFree, CoUninitialize, COINIT_APARTMENTTHREADED};
+use windows::Win32::System::LibraryLoader::{GetModuleHandleExW, GET_MODULE_HANDLE_EX_FLAG_PIN};
 use windows::Win32::UI::Controls::{IImageList, ILD_TRANSPARENT};
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::{
     DefSubclassProc, ILFindLastID, IContextMenu, IContextMenu2, IContextMenu3, IShellFolder, IShellItemImageFactory,
     RemoveWindowSubclass, SHBindToParent, SHCreateItemFromParsingName, SHGetDesktopFolder, SHGetFileInfoW,
     SHGetImageList, SHParseDisplayName, SetWindowSubclass, CMF_EXPLORE, CMF_EXTENDEDVERBS, CMF_NORMAL,
-    CMINVOKECOMMANDINFO, CMINVOKECOMMANDINFOEX, CMIC_MASK_PTINVOKE, GCS_VERBW, SHFILEINFOW, SHGFI_SYSICONINDEX, SHGFI_USEFILEATTRIBUTES,
+    CMINVOKECOMMANDINFO, CMINVOKECOMMANDINFOEX, CMIC_MASK_PTINVOKE, GCS_VERBA, GCS_VERBW, SHFILEINFOW, SHGFI_SYSICONINDEX, SHGFI_USEFILEATTRIBUTES,
     SHIL_EXTRALARGE, SIIGBF_RESIZETOFIT, SIIGBF_THUMBNAILONLY,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -34,7 +36,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetMenuInfo, GetMenuItemCount, GetMenuItemInfoW, GetMessageW, PeekMessageW, PostMessageW,
     TrackPopupMenuEx, TranslateMessage, HMENU, ICONINFO, MENUINFO, MENUITEMINFOW, MFS_DISABLED, MFT_SEPARATOR,
     MIIM_BITMAP, MIIM_CHECKMARKS, MIIM_FTYPE, MIIM_ID, MIIM_STATE, MIIM_STRING, MIIM_SUBMENU, MIM_STYLE,
-    MNS_CHECKORBMP, MSG, PM_REMOVE, SW_SHOWNORMAL, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_APP, WM_DRAWITEM,
+    HWND_MESSAGE, MNS_CHECKORBMP, MSG, PM_REMOVE, SW_SHOWNORMAL, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_APP, WM_DRAWITEM,
     WM_INITMENUPOPUP, WM_MEASUREITEM, WM_MENUCHAR, WS_OVERLAPPED,
 };
 
@@ -161,7 +163,7 @@ unsafe extern "system" fn menu_subclass(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
 // IContextMenu until Folio's menu closes, so an item can be invoked by id later. Commands never make
 // the main thread wait on the worker: InvokeCommand deadlocks unless the owner window's thread pumps.
 
-#[derive(Serialize, Default)]
+#[derive(Serialize, Default, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct ShellItem {
     id: u32,
@@ -185,16 +187,23 @@ pub struct ShellItem {
 pub struct ShellMenu {
     token: u64,
     items: Vec<ShellItem>,
-    /// debug builds: menus the worker still held when this one was listed; 0 when every close arrived
+    /// debug builds: menus still open (not closed) when this one was listed; 0 when every close arrived
     #[cfg(debug_assertions)]
     held: usize,
 }
 
 /// Shell verbs never shown inline: they bypass Folio's own Recycle Bin, conflict and rename flows,
 /// or duplicate its items. "Send to" has no verb and is caught in `prune`. All stay in "More options".
+/// Policy: deny Windows / known-handler verbs that delete, move, rename, overwrite, create, or change
+/// content or permissions in one click; verbless and third-party items stay, as in Explorer's own menu.
 const BLOCKED_VERBS: &[&str] = &[
     "open", "cut", "copy", "paste", "pastelink", "delete", "rename", "link", "new", "newfolder", "newlink", "copyto",
     "moveto", "format",
+    "rotate90", "rotate270", // rewrite the image in place
+    "WinRAR_Add", "WinRAR_EmailArc", // create or update "<name>.rar" without asking
+    // "Give access to": the sharing handler's own verb on the submenu (no leaf shares its id), so the
+    // submenu goes whole; its children ("Remove access") have no verb
+    "Windows.Share",
 ];
 
 fn blocked(verb: &str) -> bool {
@@ -254,6 +263,12 @@ fn prune(items: Vec<ShellItem>) -> Vec<ShellItem> {
     out
 }
 
+/// Item menus already have Folio's own Properties: drop the shell's top-level one.
+fn without_properties(mut items: Vec<ShellItem>) -> Vec<ShellItem> {
+    items.retain(|i| !i.verb.as_deref().is_some_and(|v| v.eq_ignore_ascii_case("properties")));
+    items
+}
+
 /// Ids the UI may invoke: the leaves that survived `prune`. The worker refuses any other id.
 fn leaf_ids(items: &[ShellItem], out: &mut Vec<u32>) {
     for it in items {
@@ -268,17 +283,27 @@ fn leaf_ids(items: &[ShellItem], out: &mut Vec<u32>) {
 const FIRST: u32 = 1;
 const LAST: u32 = 0x7FFF;
 const WM_WAKE: u32 = WM_APP + 1;
-/// A listing slower than this means a shell extension hung the worker
+/// Building one listing for longer than this means a shell extension hung the worker. Time spent
+/// queued (behind a cold listing, or an invoke waiting on its dialog) doesn't count.
 const LIST_TIMEOUT: Duration = Duration::from_secs(5);
 /// Async submenu fillers ("Send to", "Include in library") post back to the thread: pump this long
 const PUMP: Duration = Duration::from_millis(300);
-/// Menus kept alive at once; a new listing evicts the oldest (backstop for a close that never came)
-const MAX_HELD: usize = 2;
+/// Menus kept alive at once, open or kept for reuse; a new listing evicts the oldest
+const MAX_HELD: usize = 4;
+/// A closed menu is served again for a right-click on the same items within this time
+const KEEP: Duration = Duration::from_secs(30);
+/// An invoke that waited longer than this (a worker that hung and came back) is refused
+const STALE_INVOKE: Duration = Duration::from_secs(8);
 const EXPIRED: &str = "This menu has expired";
+const UNAVAILABLE: &str = "This item isn't available here";
+const SUPERSEDED: &str = "A newer menu replaced this one";
+
+/// Process-wide, so a token from an abandoned worker can never name a menu of its successor
+static NEXT_TOKEN: AtomicU64 = AtomicU64::new(1);
 
 enum Req {
     List { paths: Vec<String>, background: bool, reply: Sender<R<ShellMenu>> },
-    Invoke { token: u64, id: u32, owner: isize, reply: Sender<R<()>> },
+    Invoke { token: u64, id: u32, owner: isize, at: Instant, reply: Sender<R<()>> },
     Close { token: u64 },
 }
 
@@ -286,20 +311,28 @@ struct Worker {
     tx: Sender<Req>,
     /// its hidden window: a posted WM_WAKE makes the worker read the channel
     hwnd: isize,
+    /// ms since the epoch when the listing being built started; 0 while not building one
+    busy: Arc<AtomicU64>,
 }
 
 static WORKER: Mutex<Option<Worker>> = Mutex::new(None);
+
+fn now_ms() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(1)
+}
 
 impl Worker {
     fn start() -> R<Worker> {
         let (tx, rx) = channel();
         let (ready_tx, ready_rx) = channel();
+        let busy = Arc::new(AtomicU64::new(0));
+        let b = busy.clone();
         std::thread::Builder::new()
             .name("shell-menu".into())
-            .spawn(move || unsafe { worker_main(rx, ready_tx) })
+            .spawn(move || unsafe { worker_main(rx, ready_tx, b) })
             .map_err(es)?;
         let hwnd = ready_rx.recv().map_err(es)??;
-        Ok(Worker { tx, hwnd })
+        Ok(Worker { tx, hwnd, busy })
     }
 }
 
@@ -307,25 +340,39 @@ fn wake(hwnd: isize) {
     let _ = unsafe { PostMessageW(Some(HWND(hwnd as *mut c_void)), WM_WAKE, WPARAM(0), LPARAM(0)) };
 }
 
-/// Queue a request for the worker; `start` starts one when none is running.
-fn send(req: Req, start: bool) -> R<()> {
+/// Queue a request; `start` starts a worker when none is running. Returns the worker's window and
+/// busy clock. A worker that ended (a stray WM_QUIT) is replaced once.
+fn send(mut req: Req, start: bool) -> R<(isize, Arc<AtomicU64>)> {
     let mut w = WORKER.lock().map_err(es)?;
-    if w.is_none() && start {
-        *w = Some(Worker::start()?);
+    for _ in 0..2 {
+        if w.is_none() && start {
+            *w = Some(Worker::start()?);
+        }
+        let Some(wk) = w.as_ref() else { return Err(EXPIRED.into()) };
+        match wk.tx.send(req) {
+            Ok(()) => {
+                wake(wk.hwnd);
+                return Ok((wk.hwnd, wk.busy.clone()));
+            }
+            Err(e) => {
+                req = e.0;
+                *w = None;
+            }
+        }
     }
-    let Some(wk) = w.as_ref() else { return Err(EXPIRED.into()) };
-    wk.tx.send(req).map_err(es)?;
-    wake(wk.hwnd);
-    Ok(())
+    Err(EXPIRED.into())
 }
 
 /// A shell extension hung the worker: forget it, so the next listing starts a fresh one. If the stuck
 /// thread ever returns, it finds its channel closed and cleans up; until then it is leaked.
-fn abandon() {
+/// Only the worker that hung: a late timeout must not drop its successor.
+fn abandon(hwnd: isize) {
     if let Ok(mut w) = WORKER.lock() {
-        if let Some(Worker { tx, hwnd }) = w.take() {
-            drop(tx);
-            wake(hwnd);
+        if w.as_ref().is_some_and(|wk| wk.hwnd == hwnd) {
+            if let Some(Worker { tx, hwnd, .. }) = w.take() {
+                drop(tx);
+                wake(hwnd);
+            }
         }
     }
 }
@@ -335,6 +382,12 @@ struct Held {
     cm: IContextMenu,
     menu: HMENU,
     ids: Vec<u32>,
+    paths: Vec<String>,
+    background: bool,
+    items: Vec<ShellItem>,
+    /// when Folio's menu closed; kept KEEP for reuse unless an item ran
+    closed: Option<Instant>,
+    used: bool,
 }
 
 impl Drop for Held {
@@ -345,10 +398,10 @@ impl Drop for Held {
     }
 }
 
-unsafe fn worker_main(rx: Receiver<Req>, ready: Sender<R<isize>>) {
+unsafe fn worker_main(rx: Receiver<Req>, ready: Sender<R<isize>>, busy: Arc<AtomicU64>) {
     let com = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-    // Hidden, never shown: owner of the shell objects and target of WM_WAKE
-    let hwnd = match CreateWindowExW(Default::default(), w!("STATIC"), w!("folio-shell-menu"), WS_OVERLAPPED, 0, 0, 0, 0, None, None, None, None) {
+    // Message-only, never shown: owner of the shell objects and target of WM_WAKE
+    let hwnd = match CreateWindowExW(Default::default(), w!("STATIC"), w!("folio-shell-menu"), WS_OVERLAPPED, 0, 0, 0, 0, Some(HWND_MESSAGE), None, None, None) {
         Ok(h) => h,
         Err(e) => {
             let _ = ready.send(Err(es(e)));
@@ -360,7 +413,6 @@ unsafe fn worker_main(rx: Receiver<Req>, ready: Sender<R<isize>>) {
     };
     let _ = ready.send(Ok(hwnd.0 as isize));
     let mut held: Vec<Held> = Vec::new();
-    let mut next = 1u64;
     let mut msg = MSG::default();
     'run: while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
         // WM_APP+1 may also be a shell extension's own message to its window on this thread
@@ -371,42 +423,53 @@ unsafe fn worker_main(rx: Receiver<Req>, ready: Sender<R<isize>>) {
         }
         // Read until empty: wakes get swallowed by the submenu pump and by modal loops inside InvokeCommand
         loop {
-            let req = match rx.try_recv() {
-                Ok(r) => r,
-                Err(TryRecvError::Empty) => break,
-                Err(TryRecvError::Disconnected) => break 'run,
-            };
-            match req {
-                Req::List { paths, background, reply } => {
-                    #[cfg(debug_assertions)]
-                    let open = held.len();
-                    let r = list(hwnd, &paths, background).map(|(cm, menu, items)| {
-                        let mut ids = Vec::new();
-                        leaf_ids(&items, &mut ids);
-                        if held.len() >= MAX_HELD {
-                            held.remove(0);
-                        }
-                        let token = next;
-                        next += 1;
-                        held.push(Held { token, cm, menu, ids });
-                        ShellMenu {
-                            token,
-                            items,
-                            #[cfg(debug_assertions)]
-                            held: open,
-                        }
-                    });
-                    let _ = reply.send(r);
+            let mut batch = Vec::new();
+            loop {
+                match rx.try_recv() {
+                    Ok(r) => batch.push(r),
+                    Err(TryRecvError::Empty) => break,
+                    Err(TryRecvError::Disconnected) => break 'run,
                 }
-                Req::Invoke { token, id, owner, reply } => {
-                    let r = match held.iter().find(|h| h.token == token) {
-                        Some(h) if h.ids.contains(&id) => invoke(&h.cm, id, HWND(owner as *mut c_void)),
-                        Some(_) => Err("This item isn't available here".into()),
-                        None => Err(EXPIRED.into()),
-                    };
-                    let _ = reply.send(r);
+            }
+            if batch.is_empty() {
+                break;
+            }
+            // Only the newest listing is built: a menu replaced before it loaded is never seen
+            let newest = batch.iter().rposition(|r| matches!(r, Req::List { .. }));
+            for (i, req) in batch.into_iter().enumerate() {
+                match req {
+                    Req::List { reply, .. } if Some(i) != newest => {
+                        let _ = reply.send(Err(SUPERSEDED.into()));
+                    }
+                    Req::List { paths, background, reply } => {
+                        busy.store(now_ms(), Ordering::SeqCst);
+                        let r = take_listing(&mut held, hwnd, paths, background);
+                        busy.store(0, Ordering::SeqCst);
+                        let _ = reply.send(r);
+                    }
+                    Req::Invoke { token, id, owner, at, reply } => {
+                        let r = match held.iter_mut().find(|h| h.token == token && h.closed.is_none()) {
+                            _ if at.elapsed() > STALE_INVOKE => Err(EXPIRED.into()),
+                            Some(h) if h.ids.contains(&id) => {
+                                h.used = true;
+                                invoke(&h.cm, id, HWND(owner as *mut c_void))
+                            }
+                            Some(_) => Err(UNAVAILABLE.into()),
+                            None => Err(EXPIRED.into()),
+                        };
+                        let _ = reply.send(r);
+                    }
+                    Req::Close { token } => {
+                        if let Some(i) = held.iter().position(|h| h.token == token) {
+                            // a menu an item ran from is not reused: some handlers are one-shot
+                            if held[i].used {
+                                held.remove(i);
+                            } else {
+                                held[i].closed = Some(Instant::now());
+                            }
+                        }
+                    }
                 }
-                Req::Close { token } => held.retain(|h| h.token != token),
             }
         }
     }
@@ -414,6 +477,54 @@ unsafe fn worker_main(rx: Receiver<Req>, ready: Sender<R<isize>>) {
     let _ = DestroyWindow(hwnd);
     if com.is_ok() {
         CoUninitialize();
+    }
+}
+
+/// A listing for `paths`: the kept menu of a recent right-click on the same items, or a new one.
+unsafe fn take_listing(held: &mut Vec<Held>, hwnd: HWND, paths: Vec<String>, background: bool) -> R<ShellMenu> {
+    held.retain(|h| h.closed.map_or(true, |t| t.elapsed() < KEEP));
+    #[cfg(debug_assertions)]
+    let open = held.iter().filter(|h| h.closed.is_none()).count();
+    let token = NEXT_TOKEN.fetch_add(1, Ordering::SeqCst);
+    let reuse = held.iter_mut().find(|h| h.closed.is_some() && h.background == background && h.paths == paths);
+    let items = match reuse {
+        Some(h) => {
+            h.token = token;
+            h.closed = None;
+            h.items.clone()
+        }
+        None => {
+            let (cm, menu, items) = list(hwnd, &paths, background)?;
+            pin_work_folders();
+            let mut ids = Vec::new();
+            leaf_ids(&items, &mut ids);
+            if held.len() >= MAX_HELD {
+                // the one closed longest ago; with none closed, the oldest open one
+                let i = (0..held.len()).filter(|&i| held[i].closed.is_some()).min_by_key(|&i| held[i].closed).unwrap_or(0);
+                held.remove(i);
+            }
+            held.push(Held { token, cm, menu, ids, paths, background, items: items.clone(), closed: None, used: false });
+            items
+        }
+    };
+    Ok(ShellMenu {
+        token,
+        items,
+        #[cfg(debug_assertions)]
+        held: open,
+    })
+}
+
+/// Windows' Work Folders handler leaves a thread behind on every QueryContextMenu. Keep its DLL
+/// loaded for good, so those threads can never run unloaded code. No-op while it isn't loaded.
+unsafe fn pin_work_folders() {
+    static PINNED: AtomicBool = AtomicBool::new(false);
+    if PINNED.load(Ordering::Relaxed) {
+        return;
+    }
+    let mut m = HMODULE::default();
+    if GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_PIN, w!("WorkFoldersShell.dll"), &mut m).is_ok() {
+        PINNED.store(true, Ordering::Relaxed);
     }
 }
 
@@ -432,7 +543,8 @@ unsafe fn list(hwnd: HWND, paths: &[String], background: bool) -> R<(IContextMen
     if init_submenus(&cm, cm3.as_ref(), cm2.as_ref(), menu, &mut send_to) {
         pump(PUMP);
     }
-    let items = prune(walk(&cm, menu, &send_to));
+    let raw = walk(&cm, menu, &send_to);
+    let items = prune(if background { raw } else { without_properties(raw) });
     Ok((cm, menu, items))
 }
 
@@ -454,6 +566,8 @@ unsafe fn init_submenus(cm: &IContextMenu, cm3: Option<&IContextMenu3>, cm2: Opt
         }
         // Left unfilled, a submenu without a verb keeps only verbless placeholders and `prune` drops
         // it. Filling those can block: "Cast to Device" searched the network for 9 s here.
+        // A submenu's verb is often its first leaf's ("Open with" shares its id with "Choose another
+        // app" = openas); where it has none, the submenu silently stays out of the inline list.
         if verb(cm, mii.wID).is_none() {
             continue;
         }
@@ -522,14 +636,23 @@ unsafe fn walk(cm: &IContextMenu, menu: HMENU, send_to: &[isize]) -> Vec<ShellIt
 }
 
 /// The item's canonical verb ("open", "delete", "copyaspath"), when its handler gives one.
+/// Older handlers only answer the ANSI form.
 unsafe fn verb(cm: &IContextMenu, id: u32) -> Option<String> {
     if !(FIRST..=LAST).contains(&id) {
         return None;
     }
-    let mut vb = [0u16; 256];
-    cm.GetCommandString((id - FIRST) as usize, GCS_VERBW, None, PSTR(vb.as_mut_ptr() as *mut u8), vb.len() as u32).ok()?;
-    let len = vb.iter().position(|&c| c == 0).unwrap_or(vb.len());
-    (len > 0).then(|| String::from_utf16_lossy(&vb[..len]))
+    let idx = (id - FIRST) as usize;
+    let mut vw = [0u16; 256];
+    if cm.GetCommandString(idx, GCS_VERBW, None, PSTR(vw.as_mut_ptr() as *mut u8), vw.len() as u32).is_ok() {
+        let len = vw.iter().position(|&c| c == 0).unwrap_or(vw.len());
+        if len > 0 {
+            return Some(String::from_utf16_lossy(&vw[..len]));
+        }
+    }
+    let mut va = [0u8; 256];
+    cm.GetCommandString(idx, GCS_VERBA, None, PSTR(va.as_mut_ptr()), va.len() as u32).ok()?;
+    let len = va.iter().position(|&c| c == 0).unwrap_or(va.len());
+    (len > 0).then(|| String::from_utf8_lossy(&va[..len]).into_owned())
 }
 
 /// A menu item's bitmap as a PNG data URL. The bitmap belongs to the item's handler: never freed here.
@@ -565,14 +688,19 @@ pub async fn shell_menu_items(paths: Vec<String>, background: bool) -> R<ShellMe
     }
     tauri::async_runtime::spawn_blocking(move || {
         let (tx, rx) = channel();
-        send(Req::List { paths, background, reply: tx }, true)?;
-        match rx.recv_timeout(LIST_TIMEOUT) {
-            Ok(r) => r,
-            Err(RecvTimeoutError::Timeout) => {
-                abandon();
-                Err("The shell menu didn't respond".into())
+        let (hwnd, busy) = send(Req::List { paths, background, reply: tx }, true)?;
+        loop {
+            match rx.recv_timeout(Duration::from_millis(250)) {
+                Ok(r) => return r,
+                Err(RecvTimeoutError::Timeout) => {
+                    let since = busy.load(Ordering::SeqCst);
+                    if since != 0 && now_ms().saturating_sub(since) > LIST_TIMEOUT.as_millis() as u64 {
+                        abandon(hwnd);
+                        return Err("The shell menu didn't respond".into());
+                    }
+                }
+                Err(e) => return Err(es(e)),
             }
-            Err(e) => Err(es(e)),
         }
     })
     .await
@@ -585,7 +713,7 @@ pub async fn shell_menu_invoke(window: tauri::WebviewWindow, token: u64, id: u32
     let owner = window.hwnd().map_err(es)?.0 as isize; // HWND isn't Send
     tauri::async_runtime::spawn_blocking(move || {
         let (tx, rx) = channel();
-        send(Req::Invoke { token, id, owner, reply: tx }, false)?;
+        send(Req::Invoke { token, id, owner, at: Instant::now(), reply: tx }, false)?;
         // no timeout: an item may wait on its own dialog ("Open with › Choose another app")
         rx.recv().map_err(|_| EXPIRED.to_string())?
     })
@@ -889,7 +1017,10 @@ mod tests {
 
     #[test]
     fn verbs_that_bypass_folio_are_dropped_in_any_case() {
-        for v in ["open", "Open", "cut", "copy", "COPY", "paste", "pastelink", "delete", "Delete", "rename", "link", "New", "NewFolder", "newlink", "copyto", "moveto", "format"] {
+        for v in [
+            "open", "Open", "cut", "copy", "COPY", "paste", "pastelink", "delete", "Delete", "rename", "link", "New", "NewFolder", "newlink",
+            "copyto", "moveto", "format", "rotate90", "rotate270", "WinRAR_Add", "WinRAR_EmailArc", "Windows.Share",
+        ] {
             assert!(blocked(v), "{v} should be blocked");
         }
         for v in ["copyaspath", "properties", "openas", "Print", "Edit", "WinRAR_AddTo", "runas", "pintohome", "{DB6BACB1-FC31-4B28-9C53-7240A4F98404}"] {
@@ -941,6 +1072,13 @@ mod tests {
         let keep = sub("MEGA", Some("{F9E3E837-B080-4BB1-A508-632CC3E751B7}"), vec![leaf(162, "Upload to MEGA", None)]);
         let out = prune(vec![styled, verbless, new, new_clash, empty, keep, leaf(20, "Properties", Some("properties"))]);
         assert_eq!(labels(&out), ["MEGA", "Properties"]);
+    }
+
+    #[test]
+    fn row_menus_lose_the_shell_properties() {
+        let items = || vec![leaf(78, "Copy as path", Some("copyaspath")), sep(), leaf(20, "Properties", Some("properties"))];
+        assert_eq!(labels(&prune(without_properties(items()))), ["Copy as path"]);
+        assert_eq!(labels(&prune(items())), ["Copy as path", "--", "Properties"]);
     }
 
     #[test]
