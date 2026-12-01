@@ -93,8 +93,9 @@
         return true
       case 'ArrowLeft':
       case 'ArrowRight':
-        // a focused slider moves itself
+        // a focused slider moves itself; with a query typed the caret moves in the search box
         if (!o || o.kind === 'toggle' || o.kind === 'choice' || (target as HTMLInputElement).type === 'range') return false
+        if (target === input && oq) return false
         adjust(o, e.key === 'ArrowRight' ? 1 : -1)
         return true
     }
