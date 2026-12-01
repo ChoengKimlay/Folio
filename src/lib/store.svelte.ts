@@ -88,7 +88,7 @@ const defaultSettings = {
   dirOrder: 'first' as 'first' | 'last' | 'mixed', // folders first, files first, or mixed
   sidebarWidth: 220,
   previewWidth: 340,
-  cols: { modified: 150, type: 120, size: 90, location: 260 },
+  cols: { modified: 150, type: 120, size: 90, location: 260, dirs: 80, files: 80 },
 }
 export type Settings = typeof defaultSettings
 
@@ -96,6 +96,7 @@ function loadSettings(): Settings {
   const s = load('folio.settings', defaultSettings) as Settings & { dual?: boolean; foldersFirst?: boolean; tree?: boolean }
   if (s.tree === false && !s.sideClosed.includes('folders')) s.sideClosed = [...s.sideClosed, 'folders'] // older folder-tree toggle
   delete s.tree
+  s.cols = { ...defaultSettings.cols, ...s.cols } // load() merges one level deep; new columns need widths
   if (s.foldersFirst === false && s.dirOrder === 'first') s.dirOrder = 'mixed' // older "folders first" checkbox
   delete s.foldersFirst
   if (s.dual && s.paneCount < 2) s.paneCount = 2 // settings saved before multi-pane layouts
@@ -202,7 +203,7 @@ export class Tab {
   searchTruncated = $state(false)
   searchResults: Entry[] = $state.raw([])
   searchId = 0
-  dirSizes: Map<string, number> = $state.raw(new Map())
+  dirSizes: Map<string, Omit<DirSize, 'path'>> = $state.raw(new Map())
   space: { free: number; total: number } | null = $state(null)
   renaming: string | null = $state(null)
   /** Per-tab view / grouping (set when the folder has a remembered view); null = the global setting */
@@ -234,7 +235,7 @@ export class Tab {
     const d = this.sortDir
     const sizes = this.dirSizes
     const order = settings.dirOrder
-    const sz = (e: Entry) => (e.isDir ? (sizes.get(e.path) ?? -1) : e.size)
+    const sz = (e: Entry) => (e.isDir ? (sizes.get(e.path)?.size ?? -1) : e.size)
     const tree = viewOf(this) === 'tree' && !this.searchActive
     const drives = this.path === DRIVES
     const group = drives || tree ? null : groupFn(groupOf(this))
@@ -1522,11 +1523,11 @@ function flushSizes() {
   const batch = pendingSizes
   pendingSizes = []
   for (const tab of allTabs()) {
-    let m: Map<string, number> | null = null
-    for (const s of batch) {
-      if (samePath(parent(s.path) ?? '', tab.path)) {
+    let m: Map<string, Omit<DirSize, 'path'>> | null = null
+    for (const { path, ...s } of batch) {
+      if (samePath(parent(path) ?? '', tab.path)) {
         m ??= new Map(tab.dirSizes)
-        m.set(s.path, s.size)
+        m.set(path, s)
       }
     }
     if (m) tab.dirSizes = m

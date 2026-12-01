@@ -58,6 +58,16 @@ export function formatSize(n: number) {
   return `${v < 10 ? v.toFixed(1) : Math.round(v)} ${u[i]}`
 }
 
+/** Short item count: 999, 1K, 77.1K, 1.7M. */
+export function formatCount(n: number) {
+  if (n < 1000) return String(n)
+  const k = +(n / 1000).toFixed(n < 100_000 ? 1 : 0)
+  // Promote after rounding so 999,999 reads 1M, not 1000K
+  if (k < 1000) return `${k}K`
+  const m = n / 1_000_000
+  return `${+m.toFixed(m < 100 ? 1 : 0)}M`
+}
+
 const dateFmts = new Map<string, Intl.DateTimeFormat>()
 export function formatDate(ms: number, lang: string) {
   if (!ms) return ''
@@ -123,3 +133,11 @@ export const AUDIO_PREVIEW = new Set('mp3 wav flac aac ogg m4a opus'.split(' '))
 export const TEXT_PREVIEW = new Set(
   'txt md log ini cfg conf env srt csv js ts jsx tsx mjs cjs json rs py java kt dart go c h cpp hpp cs php rb swift html htm css scss less vue svelte sql sh ps1 bat cmd yml yaml toml xml gradle lua r gitignore editorconfig'.split(' '),
 )
+
+if (import.meta.env.DEV) {
+  console.assert(formatCount(0) === '0')
+  console.assert(formatCount(999) === '999')
+  console.assert(formatCount(1000) === '1K')
+  console.assert(formatCount(77_100) === '77.1K')
+  console.assert(formatCount(1_700_000) === '1.7M')
+}

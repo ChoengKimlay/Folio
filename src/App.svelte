@@ -31,7 +31,7 @@
     if (tab.selected.size) {
       for (const e of tab.view) if (tab.selected.has(e.path)) {
         sel++
-        size += e.isDir ? (tab.dirSizes.get(e.path) ?? 0) : e.size
+        size += e.isDir ? (tab.dirSizes.get(e.path)?.size ?? 0) : e.size
       }
     }
     return { sel, size }

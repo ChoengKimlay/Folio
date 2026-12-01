@@ -135,7 +135,7 @@
             {:else if calculating}
               {t('calculating')}
             {:else if tab.dirSizes.get(entry.path) != null}
-              {formatSize(tab.dirSizes.get(entry.path)!)}
+              {formatSize(tab.dirSizes.get(entry.path)!.size)}
             {:else}
               <button class="link" onclick={computeSize}>{t('computeSize')}</button>
             {/if}

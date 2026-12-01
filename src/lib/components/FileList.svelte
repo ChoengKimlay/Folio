@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte'
   import { api, fileSrc, type Entry } from '../api'
-  import { formatDate, formatSize, IMAGE_PREVIEW, kindOf, splitName } from '../format'
+  import { formatCount, formatDate, formatSize, IMAGE_PREVIEW, kindOf, splitName } from '../format'
   import { t } from '../i18n.svelte'
   import { DRIVES, parent } from '../paths'
   import {
@@ -41,7 +41,8 @@
   const baseRow = $derived(Math.round(settings.fontSize * (2.45 + settings.rowSpacing * 0.3)))
   const rowH = $derived(Math.round(baseRow * Math.max(1, zoom)))
   const tileW = $derived(Math.round(settings.fontSize * (listMode ? 17 : 9.2) * zoom))
-  const tileH = $derived(listMode ? rowH : Math.round(settings.fontSize * (3.5 + 6.9 * zoom)))
+  // 3.5 = two name lines + padding; +1.5 = the size line under the name
+  const tileH = $derived(listMode ? rowH : Math.round(settings.fontSize * (3.5 + 1.5 + 6.9 * zoom)))
   const cols = $derived(grid ? Math.max(1, Math.floor((width - 12) / tileW)) : 1)
   const itemH = $derived(grid ? tileH : rowH)
   // Details view with "Group by": a header row before each group
@@ -87,8 +88,9 @@
   const showLocation = $derived((tab.searchActive || isTrash) && width > 640)
   const showType = $derived(width > 760)
   const showDate = $derived(width > 520)
+  const showCounts = $derived(width > 900)
   const tpl = $derived(
-    ['minmax(140px, 1fr)', showLocation && 'var(--c-loc)', showDate && 'var(--c-mod)', showType && 'var(--c-type)', 'var(--c-size)']
+    ['minmax(140px, 1fr)', showLocation && 'var(--c-loc)', showDate && 'var(--c-mod)', showType && 'var(--c-type)', showCounts && 'var(--c-dirs) var(--c-files)', 'var(--c-size)']
       .filter(Boolean)
       .join(' '),
   )
@@ -434,6 +436,9 @@
     settings.cols.modified = w(v.map((e) => formatDate(e.modified, settings.lang)), 70)
     settings.cols.type = w(v.map(typeLabel), 60)
     settings.cols.size = w(v.map(sizeLabel), 60)
+    // Header text included: counts are short, the Khmer header is not
+    settings.cols.dirs = w([t('folders'), ...v.map((e) => countLabel(e, 'dirs'))], 60)
+    settings.cols.files = w([t('files'), ...v.map((e) => countLabel(e, 'files'))], 60)
     if (tab.searchActive) settings.cols.location = w(v.map((e) => parent(e.path) ?? ''), 90)
   }
 
@@ -447,9 +452,16 @@
     }
     if (e.isDir) {
       const s = tab.dirSizes.get(e.path)
-      return s == null ? '' : formatSize(s)
+      return s == null ? '' : formatSize(s.size)
     }
     return formatSize(e.size)
+  }
+
+  /** Folders / Files column text: counts once calculated, `--` before; files show nothing. */
+  function countLabel(e: Entry, k: 'dirs' | 'files') {
+    if (!e.isDir) return ''
+    const s = tab.dirSizes.get(e.path)
+    return s ? formatCount(s[k]) : '--'
   }
 
   // ---------------------------------------------------------------- inline rename
@@ -509,7 +521,7 @@
   onpointerdown={bgDown}
   oncontextmenu={bgMenu}
   data-drop={!isDrives && !tab.searchActive ? tab.path : undefined}
-  style="--rowh:{rowH}px; --tilew:{tileW}px; --tileh:{tileH}px; --c-mod:{settings.cols.modified}px; --c-type:{settings.cols.type}px; --c-size:{settings.cols.size}px; --c-loc:{settings.cols.location}px; --tpl:{tpl}"
+  style="--rowh:{rowH}px; --tilew:{tileW}px; --tileh:{tileH}px; --c-mod:{settings.cols.modified}px; --c-type:{settings.cols.type}px; --c-size:{settings.cols.size}px; --c-loc:{settings.cols.location}px; --c-dirs:{settings.cols.dirs}px; --c-files:{settings.cols.files}px; --tpl:{tpl}"
 >
   {#if !grid}
     <div class="header row" class:loc={showLocation} style="height:{baseRow}px">
@@ -522,6 +534,10 @@
       {/if}
       {#if showType}
         <button class="cell" onclick={() => sortBy('type')}><span class="rz" onpointerdown={(e) => resizeCol(e, 'type')}></span>{t('type')} <i>{sortMark('type')}</i></button>
+      {/if}
+      {#if showCounts}
+        <div class="cell num"><span class="rz" onpointerdown={(e) => resizeCol(e, 'dirs')}></span>{t('folders')}</div>
+        <div class="cell num"><span class="rz" onpointerdown={(e) => resizeCol(e, 'files')}></span>{t('files')}</div>
       {/if}
       <button class="cell num" onclick={() => sortBy('size')}><span class="rz" onpointerdown={(e) => resizeCol(e, 'size')}></span>{t('size')} <i>{sortMark('size')}</i></button>
     </div>
@@ -581,6 +597,7 @@
           {:else}
             <div class="tname">{shown(entry)}</div>
           {/if}
+          <div class="tsize">{entry.isDir && !tab.dirSizes.has(entry.path) ? '--' : sizeLabel(entry)}</div>
         {:else}
           <div class="cell name">
             {#if tree}
@@ -613,6 +630,10 @@
           {/if}
           {#if showDate}<div class="cell dim ellipsis">{formatDate(entry.modified, settings.lang)}</div>{/if}
           {#if showType}<div class="cell dim ellipsis">{typeLabel(entry)}</div>{/if}
+          {#if showCounts}
+            <div class="cell dim num ellipsis">{countLabel(entry, 'dirs')}</div>
+            <div class="cell dim num ellipsis">{countLabel(entry, 'files')}</div>
+          {/if}
           <div class="cell dim num ellipsis">
             {#if isDrives && driveMap.get(entry.path)}
               {@const d = driveMap.get(entry.path)!}
@@ -952,6 +973,13 @@
     -webkit-box-orient: vertical;
     overflow: hidden;
     word-break: break-word;
+  }
+  .tsize {
+    flex: none;
+    font-size: 0.85em;
+    line-height: 1.75;
+    color: var(--text3);
+    white-space: nowrap;
   }
   .tile .rename {
     width: 100%;
