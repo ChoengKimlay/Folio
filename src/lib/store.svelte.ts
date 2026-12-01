@@ -1099,6 +1099,9 @@ export function inheritedFrom(path: string): string | null {
   return null
 }
 
+/** The tab's sort as saved into a folder view or the default: "location" only exists in search results. */
+const savedSort = (tab: Tab): SortKey => (tab.sortKey === 'location' ? 'name' : tab.sortKey)
+
 /** Give the tab's folder its own remembered view (`this` / `sub`), or drop it (`none`). */
 export function setFolderScope(tab: Tab, scope: 'none' | 'this' | 'sub') {
   if (tab.path === DRIVES || tab.path === TRASH) return
@@ -1108,8 +1111,7 @@ export function setFolderScope(tab: Tab, scope: 'none' | 'this' | 'sub') {
     delete zooms[k] // the default zoom applies again too (not setZoom: that would now hit an ancestor's entry)
   } else {
     const z = zoomOf(tab.path) // keep the zoom the folder was showing, e.g. an ancestor's
-    // "location" only exists in search results
-    folderViews[k] = { sortKey: tab.sortKey === 'location' ? 'name' : tab.sortKey, sortDir: tab.sortDir, view: viewOf(tab), groupBy: groupOf(tab), sub: scope === 'sub' }
+    folderViews[k] = { sortKey: savedSort(tab), sortDir: tab.sortDir, view: viewOf(tab), groupBy: groupOf(tab), sub: scope === 'sub' }
     setZoom(tab.path, z)
   }
   // every open tab at or under this folder (this one too) follows the change
@@ -1128,15 +1130,13 @@ export function restoreView(tab: Tab) {
 /** Make the tab's current view, grouping, sort and zoom the default for folders without their own. */
 export function setDefaultView(tab: Tab) {
   if (tab.path === DRIVES || tab.path === TRASH) return
-  // "location" only exists in search results
-  const sortKey = tab.sortKey === 'location' ? 'name' : tab.sortKey
-  Object.assign(settings, { view: viewOf(tab), groupBy: groupOf(tab), sortKey, sortDir: tab.sortDir, zoom: zoomOf(tab.path) })
+  Object.assign(settings, { view: viewOf(tab), groupBy: groupOf(tab), sortKey: savedSort(tab), sortDir: tab.sortDir, zoom: zoomOf(tab.path) })
 }
 
 /** Write the tab's current sort / view / grouping into its remembered folder view, if it has one. */
 export function rememberView(tab: Tab) {
   const r = tab.remembered ? folderViews[tab.remembered] : null
-  if (r) Object.assign(r, { sortKey: tab.sortKey, sortDir: tab.sortDir, view: viewOf(tab), groupBy: groupOf(tab) })
+  if (r) Object.assign(r, { sortKey: savedSort(tab), sortDir: tab.sortDir, view: viewOf(tab), groupBy: groupOf(tab) })
 }
 
 export function setView(tab: Tab, v: ViewMode) {

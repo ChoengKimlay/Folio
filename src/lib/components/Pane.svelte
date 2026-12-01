@@ -3,7 +3,7 @@
   import { t } from '../i18n.svelte'
   import { DRIVES, TRASH, basename, crumbs, isRoot, samePath } from '../paths'
   import {
-    addTab, app, closeTab, closeTabs, duplicateTab, goBack, goForward, goToHistory, goToInput, goUp, moveTab, navigate, panes,
+    addTab, app, closeTab, closeTabs, copyText, duplicateTab, goBack, goForward, goToHistory, goToInput, goUp, moveTab, navigate, panes,
     reopenTab, type MenuItem, splitPane, closePane, bookmarks, folderScope, inheritedFrom, restoreView, setDefaultView,
     setFolderScope, toggleBookmark, selectTab, settings, startSearch, stopSearch, topPanes, ui, updateTitle, viewOf, type Pane,
   } from '../store.svelte'
@@ -222,7 +222,8 @@
     const r = (e.currentTarget as HTMLElement).getBoundingClientRect()
     app.menu = { x: r.right, y: r.bottom, items: [
       commandItem('refresh', 'refresh'),
-      commandItem('copyPath', 'link'),
+      // the folder's path, not the selection (so no Ctrl+Shift+C hint); This PC / Recycle Bin have none
+      ...(special ? [] : [{ label: t('copyPath'), icon: 'link', run: () => copyText(tab.path) } as MenuItem]),
       'sep',
       { ...commandItem('newTab', 'tab'), label: t('openNewTab') },
       commandItem('splitRight', 'split'),
