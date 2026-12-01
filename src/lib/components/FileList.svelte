@@ -148,6 +148,7 @@
       if (grid) return tab.view.slice(first * cols, (last + 1) * cols)
       return rows.slice(first, last + 1).filter((r): r is Entry => !isHeader(r))
     }
+    ui.rendered[paneIdx] = () => visible.filter((r): r is Entry => !isHeader(r))
     const ro = new ResizeObserver(() => {
       height = box.clientHeight
       width = box.clientWidth

@@ -23,7 +23,7 @@ use windows::Win32::UI::Shell::{
     RemoveWindowSubclass, SHBindToParent, SHCreateItemFromParsingName, SHGetFileInfoW, SHGetImageList,
     SHParseDisplayName, SetWindowSubclass, CMF_EXPLORE, CMF_EXTENDEDVERBS, CMF_NORMAL, CMINVOKECOMMANDINFO,
     CMINVOKECOMMANDINFOEX, CMIC_MASK_PTINVOKE, SHFILEINFOW, SHGFI_SYSICONINDEX, SHGFI_USEFILEATTRIBUTES,
-    SHIL_EXTRALARGE, SIIGBF_BIGGERSIZEOK, SIIGBF_THUMBNAILONLY,
+    SHIL_EXTRALARGE, SIIGBF_RESIZETOFIT, SIIGBF_THUMBNAILONLY,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreatePopupMenu, DestroyIcon, DestroyMenu, GetIconInfo, TrackPopupMenuEx, ICONINFO, SW_SHOWNORMAL,
@@ -280,7 +280,8 @@ fn may_download(attrs: u32) -> bool {
 }
 
 unsafe fn thumb_png(path: &str, size: u32, is_dir: bool) -> Option<Vec<u8>> {
-    let flags = if is_dir { SIIGBF_BIGGERSIZEOK } else { SIIGBF_BIGGERSIZEOK | SIIGBF_THUMBNAILONLY };
+    // RESIZETOFIT: scaled down to fit `side`, so a big cached thumbnail can't make a huge data URL
+    let flags = if is_dir { SIIGBF_RESIZETOFIT } else { SIIGBF_RESIZETOFIT | SIIGBF_THUMBNAILONLY };
     let factory: IShellItemImageFactory = SHCreateItemFromParsingName(&HSTRING::from(path), None).ok()?;
     let side = size.min(1024) as i32;
     let bmp = factory.GetImage(SIZE { cx: side, cy: side }, flags).ok()?;
@@ -288,7 +289,9 @@ unsafe fn thumb_png(path: &str, size: u32, is_dir: bool) -> Option<Vec<u8>> {
     GetObjectW(HGDIOBJ(bmp.0), std::mem::size_of::<BITMAP>() as i32, Some(&mut bm as *mut _ as *mut c_void));
     let (w, h) = (bm.bmWidth, bm.bmHeight.abs());
     let dc = CreateCompatibleDC(None);
-    let px = if w > 0 && h > 0 { bitmap_bits(dc, bmp, w, h) } else { None };
+    // a handler that ignores the size anyway: skip it rather than ship megabytes
+    let fits = w > 0 && h > 0 && w <= side * 2 && h <= side * 2;
+    let px = if fits { bitmap_bits(dc, bmp, w, h) } else { None };
     let _ = DeleteDC(dc);
     let _ = DeleteObject(HGDIOBJ(bmp.0));
     let mut px = px?;

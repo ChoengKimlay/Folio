@@ -352,6 +352,8 @@ export const ui = {
   editAddress: panes.map(() => () => {}) as (() => void)[],
   /** Entries currently on screen in each pane (for flash jump) */
   visible: panes.map(() => () => [] as Entry[]) as (() => Entry[])[],
+  /** Entries each pane has rendered, overscan rows included (for the thumbnail cache) */
+  rendered: panes.map(() => () => [] as Entry[]) as (() => Entry[])[],
   fitColumns: panes.map(() => () => {}) as (() => void)[],
   focusSideFilter: () => {},
 }

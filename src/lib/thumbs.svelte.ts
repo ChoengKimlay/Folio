@@ -4,7 +4,7 @@ import { SvelteMap } from 'svelte/reactivity'
 import { api, type Entry } from './api'
 import { IMAGE_PREVIEW } from './format'
 import { isWin } from './paths'
-import { settings, sys, ui } from './store.svelte'
+import { panes, settings, sys, ui } from './store.svelte'
 
 const THUMB_EXT = new Set([...IMAGE_PREVIEW, 'mp4', 'mkv', 'mov', 'avi', 'webm', 'pdf'])
 const KEEP = 400
@@ -24,10 +24,14 @@ const inflight = new Set<string>()
 let timer = false
 let busy = false
 
-/** Drop least recently used entries, but never one a pane is showing right now. */
+/** Paths from a per-pane `ui` hook, over the panes that are shown. */
+const pathsOf = (hooks: (() => Entry[])[]) =>
+  new Set(hooks.flatMap((f, i) => (i < settings.paneCount && panes[i].tabs.length ? f() : [])).map((e) => e.path))
+
+/** Drop least recently used entries, but never one a pane has rendered: its tile would ask again at once. */
 function trim() {
   if (recent.size <= KEEP) return
-  const shown = new Set(ui.visible.slice(0, settings.paneCount).flatMap((f) => f()).map((e) => e.path))
+  const shown = pathsOf(ui.rendered)
   for (const k of recent) {
     if (recent.size <= KEEP) break
     if (shown.has(k.slice(0, k.indexOf('|')))) continue // '|' can't be in a Windows path
@@ -40,25 +44,35 @@ async function flush() {
   timer = false
   if (busy || !waiting.size) return
   busy = true
-  // newest first: those are the tiles on screen now; one call has one size
-  const newest = [...waiting].reverse()
-  const size = newest[0][1].size
-  const batch = newest.filter(([, r]) => r.size === size).slice(0, BATCH)
-  for (const [k] of batch) {
-    waiting.delete(k)
-    inflight.add(k)
+  let batch: [string, Req][] = []
+  try {
+    // tiles on screen first, then the newest (the overscan rows just scrolled to); one call has one size
+    const onScreen = pathsOf(ui.visible)
+    const order = [...waiting].reverse().sort(([, a], [, b]) => +onScreen.has(b.path) - +onScreen.has(a.path))
+    const size = order[0][1].size
+    batch = order.filter(([, r]) => r.size === size).slice(0, BATCH)
+    // a request pushed out is forgotten, and asked again when its tile renders again
+    for (const [k] of order.slice(QUEUE)) waiting.delete(k)
+    for (const [k] of batch) {
+      waiting.delete(k)
+      inflight.add(k)
+    }
+    // a failed or hung call caches nothing, so its tiles ask again
+    let stop = 0
+    const late = new Promise<null>((r) => (stop = setTimeout(r, 30_000, null)))
+    const got = await Promise.race([api.thumbnails(batch.map(([, r]) => r.path), size), late]).catch(() => null)
+    clearTimeout(stop)
+    for (const [k, r] of batch) {
+      if (!got) continue
+      const v = got[r.path]
+      cache.set(k, v === undefined ? '' : v || UNSAFE)
+      recent.add(k)
+    }
+    trim()
+  } finally {
+    for (const [k] of batch) inflight.delete(k)
+    busy = false
   }
-  // a failed call caches nothing, so its tiles ask again
-  const got = await api.thumbnails(batch.map(([, r]) => r.path), size).catch(() => null)
-  for (const [k, r] of batch) {
-    inflight.delete(k)
-    if (!got) continue
-    const v = got[r.path]
-    cache.set(k, v === undefined ? '' : v || UNSAFE)
-    recent.add(k)
-  }
-  trim()
-  busy = false
   if (waiting.size) flush()
 }
 
@@ -83,8 +97,6 @@ export function thumb(e: Entry, px: number): string | undefined {
   }
   if (waiting.has(key) || inflight.has(key)) return undefined
   waiting.set(key, { path: e.path, size })
-  // a request pushed out is forgotten, and asked again when its tile renders again
-  if (waiting.size > QUEUE) waiting.delete(waiting.keys().next().value!)
   if (!timer && !busy) {
     timer = true
     setTimeout(flush, 16)
