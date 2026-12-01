@@ -1,3 +1,5 @@
+import type { Drive } from './api'
+
 export const DRIVES = '::drives'
 /** Virtual folder: the Recycle Bin */
 export const TRASH = '::trash'
@@ -84,6 +86,11 @@ export function isInside(child: string, dir: string) {
   const s = sepOf(dir)
   const d = dir.endsWith(s) ? dir : dir + s
   return isWin ? child.toLowerCase().startsWith(d.toLowerCase()) : child.startsWith(d)
+}
+
+/** "OS (C:)", or just "C:" when the volume has no name */
+export function driveTitle(d: Drive) {
+  return d.name ? `${d.name} (${d.label})` : d.label
 }
 
 export function driveOf(p: string) {

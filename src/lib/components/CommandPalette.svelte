@@ -3,7 +3,7 @@
   import { commands, keysOf } from '../commands'
   import { fuzzy } from '../format'
   import { t, type Key } from '../i18n.svelte'
-  import { DRIVES } from '../paths'
+  import { DRIVES, driveTitle } from '../paths'
   import { activeTab, app, bookmarks, goToInput, navigate, panes, rankedRecents, selectTab, settings, sys } from '../store.svelte'
 
   type Item = { group: string; label: string; sub?: string; hint?: string; run: () => void; id?: string }
@@ -25,7 +25,7 @@
     )
     for (const b of bookmarks) items.push({ group: '★', label: b.name, sub: b.path, run: () => navigate(activeTab(), b.path) })
     for (const p of sys.places) items.push({ group: '⌂', label: t(p.key as Key), sub: p.path, run: () => navigate(activeTab(), p.path) })
-    for (const d of sys.drives) items.push({ group: '⛁', label: d.label, sub: d.path, run: () => navigate(activeTab(), d.path) })
+    for (const d of sys.drives) items.push({ group: '⛁', label: driveTitle(d), sub: d.path, run: () => navigate(activeTab(), d.path) })
     for (const r of recents) items.push({ group: '↺', label: r.split(/[\\/]/).filter(Boolean).pop() ?? r, sub: r, run: () => navigate(activeTab(), r) })
     items.push({ group: '⌂', label: t('thisPC'), run: () => navigate(activeTab(), DRIVES) })
     return items

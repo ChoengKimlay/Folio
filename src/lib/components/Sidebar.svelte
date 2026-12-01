@@ -1,7 +1,7 @@
 <script lang="ts">
   import { formatSize } from '../format'
   import { t, type Key } from '../i18n.svelte'
-  import { DRIVES, TRASH, isWin, samePath } from '../paths'
+  import { DRIVES, TRASH, driveTitle, isWin, samePath } from '../paths'
   import { activeTab, addTab, app, bookmarks, navigate, prompt, settings, sys, type MenuItem } from '../store.svelte'
   import Glyph from './Glyph.svelte'
   import Icon from './Icon.svelte'
@@ -110,7 +110,7 @@
       <button class="item drive" class:on={samePath(current, d.path)} data-drop={d.path} onclick={(e) => go(d.path, e)} onauxclick={(e) => go(d.path, e)}>
         <Icon kind="drive" size={16} />
         <span class="dl">
-          <span class="ellipsis">{d.label}</span>
+          <span class="ellipsis">{driveTitle(d)}</span>
           {#if d.total}
             <span class="bar"><span style="width:{100 - (d.free / d.total) * 100}%" class:full={d.free / d.total < 0.1}></span></span>
             <span class="free">{t('free', { x: formatSize(d.free), y: formatSize(d.total) })}</span>

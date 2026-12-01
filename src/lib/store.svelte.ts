@@ -1,7 +1,7 @@
 import { listen } from '@tauri-apps/api/event'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { api, type ConflictPolicy, type Drive, type Entry, type JobDone, type JobProgress, type Place, type DirSize } from './api'
-import { DRIVES, TRASH, basename, driveOf, isInside, join, parent, samePath } from './paths'
+import { DRIVES, TRASH, basename, driveOf, driveTitle, isInside, join, parent, samePath } from './paths'
 import { collator, kindOf, makeMatcher, type Kind } from './format'
 import { i18n, t, type Key, type Lang } from './i18n.svelte'
 import type { GlyphName } from './components/Glyph.svelte'
@@ -366,7 +366,7 @@ const errText = (e: unknown) => (typeof e === 'string' ? e : (e as Error)?.messa
 // ------------------------------------------------------------------ navigation
 
 function driveEntry(d: Drive): Entry {
-  return { name: d.label, path: d.path, isDir: true, isLink: false, hidden: false, readonly: false, size: d.total, modified: 0, created: 0, ext: '' }
+  return { name: driveTitle(d), path: d.path, isDir: true, isLink: false, hidden: false, readonly: false, size: d.total, modified: 0, created: 0, ext: '' }
 }
 
 export async function loadDrives() {

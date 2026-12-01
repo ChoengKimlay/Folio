@@ -111,6 +111,8 @@ fn expand_env(s: &str) -> String {
 pub struct Drive {
     path: String,
     label: String,
+    name: String,
+    kind: String,
     total: u64,
     free: u64,
 }
@@ -118,7 +120,44 @@ pub struct Drive {
 fn drive(path: String, label: String) -> Drive {
     let total = fs4::total_space(&path).unwrap_or(0);
     let free = fs4::available_space(&path).unwrap_or(0);
-    Drive { path, label, total, free }
+    let (name, kind) = volume(&path);
+    Drive { path, label, name, kind: kind.into(), total, free }
+}
+
+/// GetDriveTypeW result -> the kind the UI sees.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn kind_name(drive_type: u32) -> &'static str {
+    match drive_type {
+        2 => "removable",
+        3 => "fixed",
+        4 => "network",
+        5 => "cd",
+        _ => "other",
+    }
+}
+
+/// Volume name ("" when none or unreadable) and kind of a drive root like `C:\`.
+#[cfg(windows)]
+fn volume(root: &str) -> (String, &'static str) {
+    use windows::core::HSTRING;
+    use windows::Win32::Storage::FileSystem::{GetDriveTypeW, GetVolumeInformationW};
+    let root = HSTRING::from(root);
+    let kind = kind_name(unsafe { GetDriveTypeW(&root) });
+    // Network and CD drives can block for seconds here, or report "no disk".
+    if kind == "network" || kind == "cd" {
+        return (String::new(), kind);
+    }
+    let mut buf = [0u16; 261];
+    let name = match unsafe { GetVolumeInformationW(&root, Some(&mut buf), None, None, None, None) } {
+        Ok(()) => String::from_utf16_lossy(&buf[..buf.iter().position(|&c| c == 0).unwrap_or(buf.len())]),
+        Err(_) => String::new(),
+    };
+    (name, kind)
+}
+
+#[cfg(not(windows))]
+fn volume(_root: &str) -> (String, &'static str) {
+    (String::new(), "other")
 }
 
 #[tauri::command]
@@ -398,5 +437,20 @@ pub fn open_terminal(path: String) -> R<()> {
             }
         }
         Err("No terminal found".into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn drive_kind_names() {
+        assert_eq!(kind_name(3), "fixed");     // DRIVE_FIXED
+        assert_eq!(kind_name(2), "removable"); // DRIVE_REMOVABLE
+        assert_eq!(kind_name(4), "network");   // DRIVE_REMOTE
+        assert_eq!(kind_name(5), "cd");        // DRIVE_CDROM
+        assert_eq!(kind_name(0), "other");
+        assert_eq!(kind_name(6), "other");     // DRIVE_RAMDISK
     }
 }

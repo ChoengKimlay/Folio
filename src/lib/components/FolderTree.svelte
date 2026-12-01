@@ -3,7 +3,7 @@
   import { tick, untrack } from 'svelte'
   import { api } from '../api'
   import { collator } from '../format'
-  import { DRIVES, crumbs, samePath } from '../paths'
+  import { DRIVES, crumbs, driveTitle, samePath } from '../paths'
   import { activeTab, addTab, app, navigate, settings, sys } from '../store.svelte'
   import Glyph from './Glyph.svelte'
   import Icon from './Icon.svelte'
@@ -17,7 +17,7 @@
 
   const current = $derived(activeTab()?.path ?? DRIVES)
   const key = (p: string) => p.toLowerCase()
-  const roots = $derived(sys.drives.map((d) => ({ name: d.label, path: d.path })))
+  const roots = $derived(sys.drives.map((d) => ({ name: driveTitle(d), path: d.path })))
 
   async function load(path: string) {
     try {

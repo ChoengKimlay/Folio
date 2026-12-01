@@ -15,7 +15,16 @@ export type Entry = {
   origin?: string
 }
 export type BinItem = { id: string; name: string; originalParent: string; deletedMs: number; size: number; isDir: boolean }
-export type Drive = { path: string; label: string; total: number; free: number }
+export type Drive = {
+  path: string
+  /** "C:" */
+  label: string
+  /** Volume name, "" when none */
+  name: string
+  kind: 'fixed' | 'removable' | 'network' | 'cd' | 'other'
+  total: number
+  free: number
+}
 export type Place = { key: string; path: string }
 export type Preview = { binary: boolean; text: string; truncated: boolean; size: number }
 export type DirSize = { path: string; size: number; files: number; dirs: number }

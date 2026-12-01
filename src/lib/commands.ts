@@ -3,7 +3,7 @@ import { api } from './api'
 import { type Key } from './i18n.svelte'
 import { t } from './i18n.svelte'
 import { collator } from './format'
-import { DRIVES, TRASH, isInside, isWin, parent, samePath } from './paths'
+import { DRIVES, TRASH, driveTitle, isInside, isWin, parent, samePath } from './paths'
 import {
   activePane, activeTab, addTab, app, calcSizes, closeTab, closeTabs, compressItems, duplicateTab, shiftTab, copyText, copyToClipboard,
   deleteItems, extractItems, flashKey, goBack, goForward, goUp, invertSelection, MAX_PANES, newFile,
@@ -234,7 +234,7 @@ function typesPopup() {
 export async function foldersPopup(tb: Tab, path: string, x: number, y: number) {
   const dirs =
     path === DRIVES
-      ? sys.drives.map((d) => ({ name: d.label, path: d.path }))
+      ? sys.drives.map((d) => ({ name: driveTitle(d), path: d.path }))
       : (await api.listDir(path).catch(() => []))
           .filter((e) => e.isDir && (settings.showHidden || !e.hidden))
           .sort((a, b) => collator.compare(a.name, b.name))
