@@ -66,6 +66,8 @@
     window.addEventListener('keydown', handleKey)
     window.addEventListener('pointermove', onPointerMove)
     window.addEventListener('pointerup', onPointerUp)
+    const endFlash = () => (app.flash = null)
+    window.addEventListener('pointerdown', endFlash)
     // Mouse back / forward buttons
     const mouse = (e: MouseEvent) => {
       if (e.button === 3) { e.preventDefault(); goBack(activeTab()) }
@@ -98,6 +100,7 @@
       window.removeEventListener('keydown', handleKey)
       window.removeEventListener('pointermove', onPointerMove)
       window.removeEventListener('pointerup', onPointerUp)
+      window.removeEventListener('pointerdown', endFlash)
       window.removeEventListener('mouseup', mouse)
       window.removeEventListener('mousedown', mid)
       window.removeEventListener('contextmenu', ctx)
@@ -110,9 +113,10 @@
   <div class="main">
     {#if settings.sidebar}<Sidebar />{/if}
     {#if ready}
-      <div class="panes" class:dual={settings.dual}>
-        <Pane paneIdx={0} />
-        {#if settings.dual && panes[1].tabs.length}<Pane paneIdx={1} />{/if}
+      <div class="panes" class:multi={settings.paneCount > 1} data-n={settings.paneCount}>
+        {#each panes.slice(0, settings.paneCount) as p, i (p)}
+          {#if p.tabs.length}<Pane paneIdx={i} />{/if}
+        {/each}
       </div>
       {#if settings.preview}<PreviewPanel />{/if}
     {/if}
@@ -129,7 +133,7 @@
     <span class="hint ellipsis">{t('typeToFilterHint')}</span>
     <div class="toggles">
       <button class="icon-btn" class:on={settings.sidebar} onclick={() => (settings.sidebar = !settings.sidebar)} title="{t('toggleSidebar')} (Ctrl+B)"><Glyph name="sidebar" size={15} /></button>
-      <button class="icon-btn" class:on={settings.dual} onclick={() => runCommand('toggleDual')} title="{t('toggleDual')} (F3)"><Glyph name="split" size={15} /></button>
+      <button class="icon-btn" class:on={settings.paneCount > 1} onclick={() => runCommand('toggleDual')} title="{t('toggleDual')} (F3)"><Glyph name="split" size={15} /></button>
       <button class="icon-btn" class:on={settings.preview} onclick={() => (settings.preview = !settings.preview)} title="{t('togglePreview')} (Alt+P)"><Glyph name="preview" size={15} /></button>
       <button class="icon-btn" class:on={settings.view === 'details'} onclick={() => (settings.view = 'details')} title="{t('viewDetails')} (Ctrl+1)"><Glyph name="list" size={15} /></button>
       <button class="icon-btn" class:on={settings.view === 'grid'} onclick={() => (settings.view = 'grid')} title="{t('viewGrid')} (Ctrl+2)"><Glyph name="grid" size={15} /></button>
@@ -164,7 +168,20 @@
   .panes {
     flex: 1;
     min-width: 0;
-    display: flex;
+    display: grid;
+    grid-template-columns: repeat(var(--cols, 1), minmax(0, 1fr));
+    grid-auto-rows: minmax(0, 1fr);
+    gap: 1px;
+    background: var(--border);
+  }
+  .panes[data-n='2'] {
+    --cols: 2;
+  }
+  .panes[data-n='3'] {
+    --cols: 3;
+  }
+  .panes[data-n='4'] {
+    --cols: 2; /* 2 × 2 */
   }
   .status {
     flex: none;

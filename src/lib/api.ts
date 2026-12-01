@@ -16,7 +16,7 @@ export type Drive = { path: string; label: string; total: number; free: number }
 export type Place = { key: string; path: string }
 export type Preview = { binary: boolean; text: string; truncated: boolean; size: number }
 export type DirSize = { path: string; size: number; files: number; dirs: number }
-export type JobKind = 'copy' | 'move' | 'trash' | 'delete'
+export type JobKind = 'copy' | 'move' | 'trash' | 'delete' | 'compress' | 'extract'
 export type ConflictPolicy = 'rename' | 'overwrite' | 'skip'
 export type JobProgress = {
   id: number
@@ -64,6 +64,11 @@ export const api = {
   cancelJob: (id: number) => invoke<void>('cancel_job', { id }),
   watch: (key: string, path: string) => invoke<void>('watch_dir', { key, path }),
   unwatch: (key: string) => invoke<void>('unwatch_dir', { key }),
+  /** Explorer's own context menu; x/y are client coordinates in physical pixels. Windows only. */
+  shellMenu: (paths: string[], x: number, y: number, extended: boolean) =>
+    invoke<void>('shell_menu', { paths, x, y, extended }),
+  /** Keys are ".ext" or a full path; values are PNG data URLs. Windows only. */
+  fileIcons: (keys: string[]) => invoke<Record<string, string>>('file_icons', { keys }),
 }
 
 export const fileSrc = (path: string) => convertFileSrc(path)

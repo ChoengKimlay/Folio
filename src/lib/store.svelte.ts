@@ -2,8 +2,9 @@ import { listen } from '@tauri-apps/api/event'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { api, type ConflictPolicy, type Drive, type Entry, type JobDone, type JobProgress, type Place, type DirSize } from './api'
 import { DRIVES, basename, driveOf, isInside, join, parent, samePath } from './paths'
-import { collator, makeMatcher } from './format'
-import { i18n, t, type Lang } from './i18n.svelte'
+import { collator, kindOf, makeMatcher, type Kind } from './format'
+import { i18n, t, type Key, type Lang } from './i18n.svelte'
+import type { GlyphName } from './components/Glyph.svelte'
 
 // ------------------------------------------------------------------ persistence
 
@@ -26,12 +27,23 @@ function loadArr<T>(key: string): T[] {
 
 export type SortKey = 'name' | 'size' | 'modified' | 'created' | 'type' | 'location'
 export type ViewMode = 'details' | 'grid'
+export type GroupBy = 'none' | 'type' | 'date'
+export type Theme = 'dark' | 'light' | 'system' | 'midnight' | 'slate' | 'sepia'
+export const THEMES: Theme[] = ['dark', 'light', 'system', 'midnight', 'slate', 'sepia']
+const LIGHT_THEMES = new Set<Theme>(['light', 'sepia'])
+export const MAX_PANES = 4
 
 const defaultSettings = {
   lang: 'en' as Lang,
-  theme: 'dark' as 'dark' | 'light' | 'system',
+  theme: 'dark' as Theme,
+  accent: '', // '' = the theme's own accent
   showHidden: false,
-  dual: false,
+  paneCount: 1,
+  groupBy: 'none' as GroupBy,
+  tree: true,
+  nativeIcons: true,
+  /** Shortcut overrides by command id; a command missing here uses its default keys. */
+  keys: {} as Record<string, string[]>,
   preview: false,
   sidebar: true,
   view: 'details' as ViewMode,
@@ -45,7 +57,16 @@ const defaultSettings = {
 }
 export type Settings = typeof defaultSettings
 
-export const settings: Settings = $state(load('folio.settings', defaultSettings))
+function loadSettings(): Settings {
+  const s = load('folio.settings', defaultSettings) as Settings & { dual?: boolean }
+  if (s.dual && s.paneCount < 2) s.paneCount = 2 // settings saved before multi-pane layouts
+  delete s.dual
+  if (!THEMES.includes(s.theme)) s.theme = 'dark'
+  s.paneCount = Math.max(1, Math.min(MAX_PANES, s.paneCount))
+  return s
+}
+
+export const settings: Settings = $state(loadSettings())
 export const bookmarks: { name: string; path: string }[] = $state(loadArr('folio.bookmarks'))
 export const recent: string[] = $state(loadArr('folio.recent'))
 
@@ -58,11 +79,18 @@ $effect.root(() => {
   $effect(() => localStorage.setItem('folio.bookmarks', JSON.stringify(bookmarks)))
   $effect(() => localStorage.setItem('folio.recent', JSON.stringify(recent)))
   $effect(() => {
-    const dark =
-      settings.theme === 'dark' ||
-      (settings.theme === 'system' && matchMedia('(prefers-color-scheme: dark)').matches)
-    document.documentElement.dataset.theme = dark ? 'dark' : 'light'
-    document.documentElement.style.setProperty('--fs', settings.fontSize + 'px')
+    const root = document.documentElement
+    const th = settings.theme === 'system' ? (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light') : settings.theme
+    root.dataset.theme = th
+    root.dataset.scheme = LIGHT_THEMES.has(th) ? 'light' : 'dark'
+    root.style.setProperty('--fs', settings.fontSize + 'px')
+    if (settings.accent) {
+      root.style.setProperty('--accent', settings.accent)
+      root.dataset.accent = ''
+    } else {
+      root.style.removeProperty('--accent')
+      delete root.dataset.accent
+    }
   })
 })
 
@@ -112,7 +140,12 @@ export class Tab {
     const sizes = this.dirSizes
     const ff = settings.foldersFirst
     const sz = (e: Entry) => (e.isDir ? (sizes.get(e.path) ?? -1) : e.size)
+    const group = this.path === DRIVES ? null : groupFn(settings.groupBy)
     list.sort((a, b) => {
+      if (group) {
+        const g = group(a).rank - group(b).rank
+        if (g) return g
+      }
       if (ff && a.isDir !== b.isDir) return a.isDir ? -1 : 1
       let r = 0
       switch (k) {
@@ -137,7 +170,7 @@ export class Pane {
   }
 }
 
-export const panes = [new Pane(), new Pane()]
+export const panes = Array.from({ length: MAX_PANES }, () => new Pane())
 
 export const app = $state({
   activePane: 0,
@@ -148,9 +181,13 @@ export const app = $state({
   menu: null as null | { x: number; y: number; items: MenuItem[] },
   dialog: null as null | DialogState,
   drag: null as null | { paths: string[]; x: number; y: number; target: string | null; copy: boolean },
+  /** Flash jump: hint label -> item, and the letters typed so far */
+  flash: null as null | { hints: Map<string, { pane: number; path: string }>; typed: string },
 })
 
-export type MenuItem = { label: string; hint?: string; run: () => void; danger?: boolean } | 'sep'
+export type MenuItem =
+  | { label: string; hint?: string; icon?: GlyphName; run?: () => void; danger?: boolean; checked?: boolean; items?: MenuItem[] }
+  | 'sep'
 
 export const sys = $state({ drives: [] as Drive[], places: [] as Place[] })
 export const clipboard = $state({ mode: 'copy' as 'copy' | 'cut', paths: [] as string[] })
@@ -160,14 +197,17 @@ const closedTabs: string[] = []
 
 export const activePane = () => panes[app.activePane]
 export const activeTab = () => activePane().tab
-export const otherPane = () => panes[app.activePane === 0 ? 1 : 0]
+/** The next visible pane: the target of "copy / move to other pane". */
+export const otherPane = () => panes[(app.activePane + 1) % Math.max(1, settings.paneCount)]
 export const allTabs = () => panes.flatMap((p) => p.tabs)
 
 // UI hooks registered by components (focus etc.)
 export const ui = {
-  focusList: [() => {}, () => {}] as (() => void)[],
-  focusFilter: [(_?: string) => {}, (_?: string) => {}] as ((initial?: string) => void)[],
-  editAddress: [() => {}, () => {}] as (() => void)[],
+  focusList: panes.map(() => () => {}) as (() => void)[],
+  focusFilter: panes.map(() => (_?: string) => {}) as ((initial?: string) => void)[],
+  editAddress: panes.map(() => () => {}) as (() => void)[],
+  /** Entries currently on screen in each pane (for flash jump) */
+  visible: panes.map(() => () => [] as Entry[]) as (() => Entry[])[],
 }
 
 // ------------------------------------------------------------------ toasts & dialogs
@@ -339,10 +379,23 @@ export function openEntry(tab: Tab, e: Entry, where: 'here' | 'tab' | 'other' = 
   }
   if (where === 'tab') addTab(panes.indexOf(paneOf(tab)), e.path, false)
   else if (where === 'other') {
-    settings.dual = true
-    const o = panes[panes.indexOf(paneOf(tab)) === 0 ? 1 : 0]
-    navigate(o.tab, e.path)
+    if (settings.paneCount < 2) setPaneCount(2)
+    const i = panes.indexOf(paneOf(tab))
+    const o = panes[(i + 1) % settings.paneCount]
+    if (o.tabs.length) navigate(o.tab, e.path)
+    else addTab(panes.indexOf(o), e.path)
   } else navigate(tab, e.path)
+}
+
+/** Show `n` panes side by side (4 = 2×2). New panes open at the active tab's folder. */
+export function setPaneCount(n: number) {
+  n = Math.max(1, Math.min(MAX_PANES, n))
+  const from = activeTab()?.path ?? DRIVES
+  for (let i = 0; i < n; i++) if (!panes[i].tabs.length) addTab(i, from)
+  settings.paneCount = n
+  if (app.activePane >= n) app.activePane = 0
+  saveSession()
+  updateTitle()
 }
 
 export function paneOf(tab: Tab) {
@@ -611,6 +664,114 @@ export async function copyText(text: string) {
   }
 }
 
+// ------------------------------------------------------------------ grouping
+
+const KIND_ORDER: Kind[] = ['folder', 'doc', 'pdf', 'sheet', 'slide', 'text', 'image', 'video', 'audio', 'archive', 'code', 'exe', 'font', 'file']
+const DAY = 86_400_000
+export type Group = { rank: number; label: Key }
+
+/** How entries are bucketed for "Group by"; null = no grouping. Lower rank comes first. */
+export function groupFn(by: GroupBy): ((e: Entry) => Group) | null {
+  if (by === 'type') {
+    return (e) => {
+      const k = kindOf(e)
+      const r = KIND_ORDER.indexOf(k)
+      return { rank: r < 0 ? KIND_ORDER.length : r, label: ('kind_' + k) as Key }
+    }
+  }
+  if (by === 'date') {
+    const now = new Date()
+    const today = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()
+    const buckets: [number, Key][] = [
+      [today, 'date_today'],
+      [today - DAY, 'date_yesterday'],
+      [today - 6 * DAY, 'date_week'],
+      [today - 29 * DAY, 'date_month'],
+      [new Date(now.getFullYear(), 0, 1).getTime(), 'date_year'],
+    ]
+    return (e) => {
+      if (!e.modified) return { rank: buckets.length + 1, label: 'date_none' }
+      const i = buckets.findIndex(([from]) => e.modified >= from)
+      return i < 0 ? { rank: buckets.length, label: 'date_older' } : { rank: i, label: buckets[i][1] }
+    }
+  }
+  return null
+}
+
+// ------------------------------------------------------------------ flash jump
+
+const HINT_KEYS = 'asdfghjklqwertyuiopzxcvbnm'
+
+/** Label every item on screen (all panes) with one or two letters; typing a label jumps to it. */
+export function startFlash() {
+  const items: { pane: number; path: string }[] = []
+  for (let i = 0; i < settings.paneCount; i++) {
+    if (panes[i].tabs.length) for (const e of ui.visible[i]()) items.push({ pane: i, path: e.path })
+  }
+  const n = HINT_KEYS.length
+  const hints = new Map<string, { pane: number; path: string }>()
+  items.slice(0, n * n).forEach((it, i) => {
+    hints.set(items.length <= n ? HINT_KEYS[i] : HINT_KEYS[Math.floor(i / n)] + HINT_KEYS[i % n], it)
+  })
+  app.flash = hints.size ? { hints, typed: '' } : null
+}
+
+/** Feed one typed letter to flash jump. `open` = also open the item (Shift). */
+export function flashKey(ch: string, open: boolean) {
+  const f = app.flash
+  if (!f) return
+  const typed = f.typed + ch
+  const hit = f.hints.get(typed)
+  if (hit) {
+    app.flash = null
+    const tab = panes[hit.pane].tab
+    app.activePane = hit.pane
+    selectOnly(tab, hit.path)
+    tab.scrollToFocus++
+    ui.focusList[hit.pane]()
+    updateTitle()
+    const e = tab.view.find((x) => x.path === hit.path)
+    if (open && e) openEntry(tab, e)
+  } else if ([...f.hints.keys()].some((h) => h.startsWith(typed))) f.typed = typed
+  else app.flash = null
+}
+
+// ------------------------------------------------------------------ selection by pattern & archives
+
+let lastPattern = '*.'
+export async function selectByPattern(tab: Tab) {
+  const q = await prompt(t('selectPatternPrompt'), lastPattern, false)
+  const m = q ? makeMatcher(q) : null
+  if (!m) return
+  lastPattern = q!
+  const s = new Set(tab.selected)
+  const hits = tab.view.filter((e) => m(e.name))
+  for (const e of hits) s.add(e.path)
+  tab.selected = s
+  if (hits.length) {
+    tab.focus = hits[0].path
+    tab.scrollToFocus++
+  }
+}
+
+/** Run an archive job per source folder, so results land next to their sources. */
+function archiveJob(kind: 'compress' | 'extract', paths: string[]) {
+  const byDir = new Map<string, string[]>()
+  for (const p of paths) {
+    const d = parent(p)
+    if (d && d !== DRIVES) byDir.set(d, [...(byDir.get(d) ?? []), p])
+  }
+  for (const [dir, ps] of byDir) api.startJob(kind, ps, dir).catch((e) => toast(errText(e), 'error'))
+}
+
+export function compressItems(tab: Tab) {
+  if (tab.path !== DRIVES) archiveJob('compress', targets(tab))
+}
+
+export function extractItems(tab: Tab) {
+  archiveJob('extract', targetEntries(tab).filter((e) => e.ext === 'zip').map((e) => e.path))
+}
+
 // ------------------------------------------------------------------ startup & events
 
 const refreshTimers = new Map<string, number>()
@@ -629,6 +790,7 @@ export async function init() {
   } catch {}
   panes.forEach((pane, i) => {
     const s = saved?.panes?.[i]
+    if (!s?.tabs?.length && i >= settings.paneCount) return // created when the layout grows
     const paths = s?.tabs?.length ? s.tabs : [home]
     for (const p of paths) {
       const tab = new Tab()
@@ -639,7 +801,8 @@ export async function init() {
     }
     pane.active = Math.min(s?.active ?? 0, pane.tabs.length - 1)
   })
-  app.activePane = settings.dual ? (saved?.activePane ?? 0) : 0
+  const ap = saved?.activePane ?? 0
+  app.activePane = ap < settings.paneCount && panes[ap].tabs.length ? ap : 0
 
   listen<{ key: string; path: string }>('dir-changed', (e) => {
     const tab = allTabs().find((t) => t.id === e.payload.key)

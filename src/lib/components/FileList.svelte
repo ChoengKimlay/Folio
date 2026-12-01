@@ -1,18 +1,19 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte'
   import { api, fileSrc, type Entry } from '../api'
-  import { formatDate, formatSize, IMAGE_PREVIEW, kindOf } from '../format'
+  import { formatDate, formatSize, IMAGE_PREVIEW, kindOf, splitName } from '../format'
   import { t } from '../i18n.svelte'
   import { DRIVES, parent } from '../paths'
   import {
     app, clipboard, commitRename, copyText, copyToClipboard, deleteItems, newFile, newFolder,
     openEntry, paste, refresh, selectOnly, selectRange, settings, showProps, startRename, sys,
     targetEntries, targets, toggleBookmark, transfer, otherPane, calcSizes, ui, bookmarks,
-    type MenuItem, type SortKey, type Tab, toast,
+    type MenuItem, type SortKey, type Tab, toast, groupFn, compressItems, extractItems, selectAll,
+    selectByPattern, invertSelection, setPaneCount, type GroupBy,
   } from '../store.svelte'
-  import { gridInfo, shortcutFor } from '../commands'
-  import { samePath } from '../paths'
-  import Icon from './Icon.svelte'
+  import { duplicate, GROUP_LABEL, gridInfo, nativeMenu, shortcutFor } from '../commands'
+  import { isWin, samePath } from '../paths'
+  import FileIcon from './FileIcon.svelte'
 
   let { tab, paneIdx }: { tab: Tab; paneIdx: number } = $props()
 
@@ -29,11 +30,28 @@
   const tileH = $derived(Math.round(settings.fontSize * 10.4))
   const cols = $derived(grid ? Math.max(1, Math.floor((width - 12) / tileW)) : 1)
   const itemH = $derived(grid ? tileH : rowH)
-  const rowCount = $derived(Math.ceil(tab.view.length / cols))
+  // Details view with "Group by": a header row before each group
+  type Header = { group: string; n: number }
+  type Row = Entry | Header
+  const isHeader = (r: Row): r is Header => 'group' in r
+  const group = $derived(!grid && !isDrives ? groupFn(settings.groupBy) : null)
+  const rows: Row[] = $derived.by(() => {
+    if (!group) return tab.view
+    const out: Row[] = []
+    let h = null as Header | null
+    for (const e of tab.view) {
+      const g = t(group(e).label)
+      if (h?.group !== g) out.push((h = { group: g, n: 0 }))
+      h.n++
+      out.push(e)
+    }
+    return out
+  })
+  const rowCount = $derived(grid ? Math.ceil(tab.view.length / cols) : rows.length)
   const headerH = $derived(grid ? 0 : rowH)
   const start = $derived(Math.max(0, Math.floor(scrollTop / itemH) - 4))
   const end = $derived(Math.min(rowCount, Math.ceil((scrollTop + height) / itemH) + 4))
-  const visible = $derived(tab.view.slice(start * cols, end * cols))
+  const visible: Row[] = $derived(grid ? tab.view.slice(start * cols, end * cols) : rows.slice(start, end))
   const cutSet = $derived(clipboard.mode === 'cut' ? new Set(clipboard.paths) : new Set<string>())
   const showLocation = $derived(tab.searchActive && width > 640)
   const showType = $derived(width > 760)
@@ -73,9 +91,10 @@
     tab.scrollToFocus
     const f = tab.focus
     if (!box || f == null) return
-    const i = tab.view.findIndex((e) => e.path === f)
+    const i = grid ? tab.view.findIndex((e) => e.path === f) : rows.findIndex((r) => !isHeader(r) && r.path === f)
     if (i < 0) return
-    const row = Math.floor(i / cols)
+    // show the group header too when the focus is the group's first item
+    const row = grid ? Math.floor(i / cols) : i > 0 && isHeader(rows[i - 1]) ? i - 1 : i
     const top = row * itemH
     const viewH = box.clientHeight - headerH
     if (top < box.scrollTop) box.scrollTop = top
@@ -84,6 +103,15 @@
 
   onMount(() => {
     ui.focusList[paneIdx] = () => box?.focus()
+    ui.visible[paneIdx] = () => {
+      // rows fully or partly below the sticky header
+      const top = box.scrollTop
+      const bottom = top + box.clientHeight - headerH
+      const first = Math.max(0, Math.floor(top / itemH))
+      const last = Math.min(rowCount - 1, Math.ceil(bottom / itemH) - 1)
+      if (grid) return tab.view.slice(first * cols, (last + 1) * cols)
+      return rows.slice(first, last + 1).filter((r): r is Entry => !isHeader(r))
+    }
     const ro = new ResizeObserver(() => {
       height = box.clientHeight
       width = box.clientWidth
@@ -152,61 +180,90 @@
 
   // ---------------------------------------------------------------- context menus
 
+  const err = (x: unknown) => toast(String(x), 'error')
+  const k = (id: string) => shortcutFor(id)
+
   function rowMenu(e: MouseEvent, entry: Entry) {
     e.preventDefault()
     e.stopPropagation()
     app.activePane = paneIdx
     if (!tab.selected.has(entry.path)) selectOnly(tab, entry.path)
+    // Shift+right-click: Explorer's full menu, like Windows 11
+    if (e.shiftKey && isWin) return nativeMenu(tab, e.clientX, e.clientY, true)
     const sel = targetEntries(tab)
     const one = sel.length === 1 ? sel[0] : null
-    const k = (id: string) => shortcutFor(id)
+    const more: MenuItem[] = isWin ? ['sep', { label: t('moreOptions'), icon: 'dots', hint: k('moreOptions'), run: () => nativeMenu(tab, e.clientX, e.clientY) }] : []
     const items: MenuItem[] = []
     if (isDrives) {
-      items.push({ label: t('open'), run: () => openEntry(tab, entry) })
-      items.push({ label: t('openNewTab'), run: () => openEntry(tab, entry, 'tab') })
-      items.push({ label: t('openOther'), run: () => openEntry(tab, entry, 'other') })
-      items.push('sep', { label: t('copyPath'), run: () => copyText(entry.path) })
-    } else {
-      items.push({ label: t('open'), hint: 'Enter', run: () => sel.forEach((x) => openEntry(tab, x)) })
-      if (one?.isDir) {
-        items.push({ label: t('openNewTab'), hint: 'Ctrl+Enter', run: () => openEntry(tab, one, 'tab') })
-        items.push({ label: t('openOther'), run: () => openEntry(tab, one, 'other') })
-        items.push({ label: t('openTerminal'), run: () => api.terminal(one.path).catch((x) => toast(String(x), 'error')) })
-        const marked = bookmarks.some((b) => samePath(b.path, one.path))
-        items.push({ label: t(marked ? 'bookmarkRemove' : 'bookmarkAdd'), run: () => toggleBookmark(one.path) })
-      }
-      if (one && !one.isDir) items.push({ label: t('openWith'), run: () => api.openWith(one.path).catch((x) => toast(String(x), 'error')) })
-      if (tab.searchActive && one) {
-        items.push({ label: t('location'), run: () => openEntry(tab, { ...one, isDir: true, path: parent(one.path) ?? one.path }) })
-      }
       items.push(
+        { label: t('open'), icon: 'open', run: () => openEntry(tab, entry) },
+        { label: t('openNewTab'), icon: 'tab', run: () => openEntry(tab, entry, 'tab') },
+        { label: t('openOther'), icon: 'split', run: () => openEntry(tab, entry, 'other') },
         'sep',
-        { label: t('cut'), hint: k('cut'), run: () => copyToClipboard(tab, 'cut') },
-        { label: t('copy'), hint: k('copy'), run: () => copyToClipboard(tab, 'copy') },
+        { label: t('copyPath'), icon: 'link', run: () => copyText(entry.path) },
+        ...more,
       )
-      if (one?.isDir && clipboard.paths.length) {
-        items.push({ label: t('paste'), hint: k('paste'), run: () => transfer(clipboard.mode === 'cut' ? 'move' : 'copy', [...clipboard.paths], one.path).then((ok) => { if (ok && clipboard.mode === 'cut') clipboard.paths = [] }) })
-      }
-      if (settings.dual) {
-        items.push(
-          { label: t('copyToOther'), hint: k('copyToOther'), run: () => transfer('copy', targets(tab), otherPane().tab.path) },
-          { label: t('moveToOther'), hint: k('moveToOther'), run: () => transfer('move', targets(tab), otherPane().tab.path) },
-        )
-      }
+      app.menu = { x: e.clientX, y: e.clientY, items }
+      return
+    }
+    items.push({ label: t('open'), icon: 'open', hint: 'Enter', run: () => sel.forEach((x) => openEntry(tab, x)) })
+    if (one?.isDir) {
       items.push(
-        'sep',
-        { label: t('copyPath'), hint: k('copyPath'), run: () => copyText(targets(tab).join('\n')) },
-        { label: t('copyName'), run: () => copyText(sel.map((x) => x.name).join('\n')) },
-        'sep',
-        { label: sel.length > 1 ? t('bulkRename') : t('rename'), hint: 'F2', run: () => startRename(tab) },
-        { label: t('delete'), hint: 'Del', run: () => deleteItems(tab, false) },
-        { label: t('deletePermanent'), hint: 'Shift+Del', danger: true, run: () => deleteItems(tab, true) },
-        'sep',
-        { label: t('reveal'), run: () => api.reveal(entry.path).catch((x) => toast(String(x), 'error')) },
-        { label: t('properties'), hint: 'Alt+Enter', run: () => showProps(entry) },
+        { label: t('openNewTab'), icon: 'tab', hint: 'Ctrl+Enter', run: () => openEntry(tab, one, 'tab') },
+        { label: t('openOther'), icon: 'split', run: () => openEntry(tab, one, 'other') },
       )
     }
+    if (one && !one.isDir) items.push({ label: t('openWith'), icon: 'app', run: () => api.openWith(one.path).catch(err) })
+    if (tab.searchActive && one) {
+      items.push({ label: t('location'), icon: 'folder', run: () => openEntry(tab, { ...one, isDir: true, path: parent(one.path) ?? one.path }) })
+    }
+    items.push(
+      'sep',
+      { label: t('cut'), icon: 'cut', hint: k('cut'), run: () => copyToClipboard(tab, 'cut') },
+      { label: t('copy'), icon: 'copy', hint: k('copy'), run: () => copyToClipboard(tab, 'copy') },
+    )
+    if (one?.isDir && clipboard.paths.length) {
+      items.push({ label: t('paste'), icon: 'paste', hint: k('paste'), run: () => transfer(clipboard.mode === 'cut' ? 'move' : 'copy', [...clipboard.paths], one.path).then((ok) => { if (ok && clipboard.mode === 'cut') clipboard.paths = [] }) })
+    }
+    if (!tab.searchActive) items.push({ label: t('duplicate'), icon: 'duplicate', hint: k('duplicate'), run: () => duplicate(tab) })
+    if (settings.paneCount > 1) {
+      items.push(
+        { label: t('copyToOther'), icon: 'copy', hint: k('copyToOther'), run: () => transfer('copy', targets(tab), otherPane().tab.path) },
+        { label: t('moveToOther'), icon: 'split', hint: k('moveToOther'), run: () => transfer('move', targets(tab), otherPane().tab.path) },
+      )
+    }
+    items.push(
+      'sep',
+      { label: t('copyPath'), icon: 'link', hint: k('copyPath'), run: () => copyText(targets(tab).join('\n')) },
+      { label: t('copyName'), icon: 'text', hint: k('copyName'), run: () => copyText(sel.map((x) => x.name).join('\n')) },
+      'sep',
+      { label: t('compress'), icon: 'zip', run: () => compressItems(tab) },
+    )
+    if (sel.some((x) => x.ext === 'zip')) items.push({ label: t('extract'), icon: 'extract', run: () => extractItems(tab) })
+    items.push(
+      'sep',
+      { label: sel.length > 1 ? t('bulkRename') : t('rename'), icon: 'rename', hint: 'F2', run: () => startRename(tab) },
+      { label: t('delete'), icon: 'trash', hint: 'Del', run: () => deleteItems(tab, false) },
+      { label: t('deletePermanent'), icon: 'trashX', hint: 'Shift+Del', danger: true, run: () => deleteItems(tab, true) },
+      'sep',
+    )
+    if (one?.isDir) {
+      const marked = bookmarks.some((b) => samePath(b.path, one.path))
+      items.push(
+        { label: t('openTerminal'), icon: 'terminal', run: () => api.terminal(one.path).catch(err) },
+        { label: t(marked ? 'bookmarkRemove' : 'bookmarkAdd'), icon: 'star', run: () => toggleBookmark(one.path) },
+      )
+    }
+    items.push(
+      { label: t('reveal'), icon: 'folder', hint: k('reveal'), run: () => api.reveal(entry.path).catch(err) },
+      { label: t('properties'), icon: 'info', hint: 'Alt+Enter', run: () => showProps(entry) },
+      ...more,
+    )
     app.menu = { x: e.clientX, y: e.clientY, items }
+  }
+
+  function sortItem(key: SortKey, label: Parameters<typeof t>[0]): MenuItem {
+    return { label: t(label), checked: tab.sortKey === key, run: () => { tab.sortKey = key; tab.sortDir = key === 'name' || key === 'type' ? 1 : -1 } }
   }
 
   function bgMenu(e: MouseEvent) {
@@ -214,21 +271,41 @@
     app.activePane = paneIdx
     tab.selected = new Set()
     if (isDrives) return
-    const k = (id: string) => shortcutFor(id)
+    const group = (g: GroupBy): MenuItem => ({ label: t(GROUP_LABEL[g]), checked: settings.groupBy === g, run: () => (settings.groupBy = g) })
     const items: MenuItem[] = [
-      { label: t('paste'), hint: k('paste'), run: () => paste(tab) },
+      { label: t('paste'), icon: 'paste', hint: k('paste'), run: () => paste(tab) },
+      { label: t('newMenu'), icon: 'plus', items: [
+        { label: t('newFolder'), icon: 'folderPlus', hint: k('newFolder'), run: () => newFolder(tab) },
+        { label: t('newFile'), icon: 'file', hint: k('newFile'), run: () => newFile(tab) },
+      ] },
       'sep',
-      { label: t('newFolder'), hint: k('newFolder'), run: () => newFolder(tab) },
-      { label: t('newFile'), hint: k('newFile'), run: () => newFile(tab) },
+      { label: t('view'), icon: 'eye', items: [
+        { label: t('viewDetails'), checked: settings.view === 'details', hint: k('viewDetails'), run: () => (settings.view = 'details') },
+        { label: t('viewGrid'), checked: settings.view === 'grid', hint: k('viewGrid'), run: () => (settings.view = 'grid') },
+        'sep',
+        { label: t('toggleHidden'), checked: settings.showHidden, hint: k('toggleHidden'), run: () => (settings.showHidden = !settings.showHidden) },
+      ] },
+      { label: t('sortBy'), icon: 'sort', items: [
+        sortItem('name', 'name'), sortItem('modified', 'modified'), sortItem('type', 'type'), sortItem('size', 'size'),
+        'sep',
+        { label: t('ascending'), checked: tab.sortDir === 1, run: () => (tab.sortDir = 1) },
+        { label: t('descending'), checked: tab.sortDir === -1, run: () => (tab.sortDir = -1) },
+      ] },
+      { label: t('groupBy'), icon: 'group', items: [group('none'), group('type'), group('date')] },
+      { label: t('layout'), icon: 'layout', items: [1, 2, 3, 4].map((n) => ({
+        label: t(('layout' + n) as Parameters<typeof t>[0]), checked: settings.paneCount === n, hint: k('layout' + n), run: () => setPaneCount(n),
+      })) },
       'sep',
-      { label: t('refresh'), hint: 'F5', run: () => refresh(tab) },
-      { label: t('calcSizes'), hint: k('calcSizes'), run: () => calcSizes(tab) },
-      { label: settings.view === 'grid' ? t('viewDetails') : t('viewGrid'), run: () => (settings.view = settings.view === 'grid' ? 'details' : 'grid') },
-      { label: t('toggleHidden'), hint: k('toggleHidden'), run: () => (settings.showHidden = !settings.showHidden) },
+      { label: t('selectAll'), icon: 'select', hint: k('selectAll'), run: () => selectAll(tab) },
+      { label: t('selectPattern'), icon: 'select', hint: k('selectPattern'), run: () => selectByPattern(tab) },
+      { label: t('invertSelection'), hint: k('invertSelection'), run: () => invertSelection(tab) },
       'sep',
-      { label: t('openTerminal'), hint: k('openTerminal'), run: () => api.terminal(tab.path).catch((x) => toast(String(x), 'error')) },
-      { label: t('bookmarkAdd'), hint: k('bookmarkAdd'), run: () => toggleBookmark(tab.path) },
-      { label: t('copyPath'), run: () => copyText(tab.path) },
+      { label: t('refresh'), icon: 'refresh', hint: 'F5', run: () => refresh(tab) },
+      { label: t('calcSizes'), icon: 'chart', hint: k('calcSizes'), run: () => calcSizes(tab) },
+      'sep',
+      { label: t('openTerminal'), icon: 'terminal', hint: k('openTerminal'), run: () => api.terminal(tab.path).catch(err) },
+      { label: t('bookmarkAdd'), icon: 'star', hint: k('bookmarkAdd'), run: () => toggleBookmark(tab.path) },
+      { label: t('copyPath'), icon: 'link', run: () => copyText(tab.path) },
     ]
     app.menu = { x: e.clientX, y: e.clientY, items }
   }
@@ -291,6 +368,15 @@
   }
 
   const kindFor = (e: Entry) => (isDrives ? 'drive' : kindOf(e))
+
+  // Flash jump labels shown in this pane: path -> label
+  const hints = $derived.by(() => {
+    const f = app.flash
+    if (!f) return null
+    const m = new Map<string, string>()
+    for (const [label, it] of f.hints) if (it.pane === paneIdx && label.startsWith(f.typed)) m.set(it.path, label)
+    return m
+  })
   const sortMark = (k: SortKey) => (tab.sortKey === k ? (tab.sortDir === 1 ? '▲' : '▼') : '')
 </script>
 
@@ -324,8 +410,15 @@
   {/if}
 
   <div class="spacer" style="height:{rowCount * itemH}px">
-    {#each visible as entry, i (entry.path)}
+    {#each visible as row, i (isHeader(row) ? '\u0000' + row.group : row.path)}
       {@const idx = start * cols + i}
+      {#if isHeader(row)}
+        <div class="row group" style="transform:translateY({idx * rowH}px)">
+          <span>{row.group}</span><span class="gn">{row.n}</span><span class="gl"></span>
+        </div>
+      {:else}
+      {@const entry = row}
+      {@const hint = hints?.get(entry.path)}
       {@const sel = tab.selected.has(entry.path)}
       <!-- svelte-ignore a11y_no_static_element_interactions -->
       <div
@@ -346,12 +439,13 @@
         oncontextmenu={(e) => rowMenu(e, entry)}
         title={grid ? entry.name : undefined}
       >
+        {#if hint}<span class="flash"><b>{hint.slice(0, app.flash?.typed.length)}</b>{hint.slice(app.flash?.typed.length)}</span>{/if}
         {#if grid}
           <div class="thumb">
             {#if IMAGE_PREVIEW.has(entry.ext)}
               <img src={fileSrc(entry.path)} alt="" loading="lazy" decoding="async" draggable="false" />
             {:else}
-              <Icon kind={kindFor(entry)} size={Math.round(settings.fontSize * 3.6)} />
+              <FileIcon {entry} kind={kindFor(entry)} size={Math.round(settings.fontSize * 3.6)} />
             {/if}
           </div>
           {#if tab.renaming === entry.path}
@@ -361,11 +455,16 @@
           {/if}
         {:else}
           <div class="cell name">
-            <Icon kind={kindFor(entry)} size={Math.round(settings.fontSize * 1.35)} />
+            <FileIcon {entry} kind={kindFor(entry)} size={Math.round(settings.fontSize * 1.35)} />
             {#if tab.renaming === entry.path}
               <input class="rename" use:renameInput={entry.name} onkeydown={(e) => renameKey(e, entry)} onblur={(e) => renameBlur(e, entry)} onpointerdown={(e) => e.stopPropagation()} />
             {:else}
-              <span class="ellipsis">{entry.name}</span>
+              {@const parts = splitName(entry.name)}
+              {#if parts}
+                <span class="nm" title={entry.name}><span class="ellipsis">{parts[0]}</span><span class="tail">{parts[1]}</span></span>
+              {:else}
+                <span class="ellipsis">{entry.name}</span>
+              {/if}
               {#if entry.isLink}<span class="badge">↪</span>{/if}
             {/if}
           </div>
@@ -383,6 +482,7 @@
           </div>
         {/if}
       </div>
+      {/if}
     {/each}
   </div>
 
@@ -496,6 +596,66 @@
   }
   .cut {
     opacity: 0.45;
+  }
+  .group {
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: 0;
+    display: flex;
+    gap: 8px;
+    padding: 0 14px;
+    font-size: 0.86em;
+    font-weight: 600;
+    color: var(--accent);
+  }
+  .group span {
+    line-height: var(--rowh);
+  }
+  .group .gn {
+    color: var(--text3);
+    font-weight: 400;
+  }
+  .group .gl {
+    flex: 1;
+    height: 1px;
+    align-self: center;
+    background: var(--border);
+  }
+  .nm {
+    display: flex;
+    min-width: 0;
+  }
+  .nm .ellipsis,
+  .nm .tail {
+    white-space: pre;
+    line-height: var(--rowh);
+  }
+  .nm .tail {
+    flex: none;
+  }
+  .flash {
+    position: absolute;
+    left: 2px;
+    top: 50%;
+    transform: translateY(-50%);
+    z-index: 3;
+    padding: 0 5px;
+    border-radius: 4px;
+    background: #f5c542;
+    color: #1a1a1a;
+    font: 700 0.85em/1.6 var(--mono);
+    text-transform: uppercase;
+    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
+    pointer-events: none;
+  }
+  .flash b {
+    opacity: 0.4;
+  }
+  .tile .flash {
+    top: 6px;
+    left: 6px;
+    transform: none;
   }
   .droptarget {
     background: var(--sel) !important;

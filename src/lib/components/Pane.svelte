@@ -214,15 +214,13 @@
   .pane {
     flex: 1;
     min-width: 0;
+    min-height: 0;
     display: flex;
     flex-direction: column;
     background: var(--bg);
     border-top: 2px solid transparent;
   }
-  .pane + :global(.pane) {
-    border-left: 1px solid var(--border);
-  }
-  :global(.dual) .pane.active {
+  :global(.multi) .pane.active {
     border-top-color: var(--accent);
   }
   .tabs {

@@ -1,4 +1,7 @@
+mod archive;
 mod fsops;
+#[cfg(windows)]
+mod shell;
 mod jobs;
 mod search;
 mod util;
@@ -52,6 +55,10 @@ pub fn run() {
             jobs::cancel_job,
             watch::watch_dir,
             watch::unwatch_dir,
+            #[cfg(windows)]
+            shell::shell_menu,
+            #[cfg(windows)]
+            shell::file_icons,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Folio");

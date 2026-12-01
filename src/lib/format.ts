@@ -99,6 +99,24 @@ export function kindOf(e: Pick<Entry, 'isDir' | 'ext'>): Kind {
   return EXT[e.ext] ?? 'file'
 }
 
+const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+const clusters = (s: string) => Array.from(graphemes.segment(s), (x) => x.segment)
+
+/**
+ * Split a long name for middle truncation ("very long na…me 2.pdf"): the head gets the ellipsis,
+ * the tail (end of the name + extension) always stays visible. Splits on grapheme clusters so a
+ * Khmer stack (consonant + coeng + subscript + vowel) is never cut apart. null = too short to split.
+ */
+export function splitName(name: string): [string, string] | null {
+  if (name.length < 18) return null
+  const g = clusters(name)
+  const dot = name.lastIndexOf('.')
+  const ext = dot > 0 && name.length - dot <= 8 ? clusters(name.slice(dot)).length : 0
+  const tail = ext + 4
+  if (g.length - tail < 8) return null
+  return [g.slice(0, -tail).join(''), g.slice(-tail).join('')]
+}
+
 export const IMAGE_PREVIEW = new Set('png jpg jpeg gif webp bmp svg ico avif jfif'.split(' '))
 export const VIDEO_PREVIEW = new Set('mp4 webm mov m4v mkv'.split(' '))
 export const AUDIO_PREVIEW = new Set('mp3 wav flac aac ogg m4a opus'.split(' '))

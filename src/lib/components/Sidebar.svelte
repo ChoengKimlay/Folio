@@ -5,6 +5,7 @@
   import { activeTab, addTab, app, bookmarks, navigate, prompt, settings, sys, type MenuItem } from '../store.svelte'
   import Glyph from './Glyph.svelte'
   import Icon from './Icon.svelte'
+  import FolderTree from './FolderTree.svelte'
 
   const current = $derived(activeTab()?.path ?? '')
 
@@ -93,6 +94,11 @@
       <div class="hint">{t('noBookmarks')}</div>
     {/each}
 
+    <button class="group fold" onclick={() => (settings.tree = !settings.tree)} aria-expanded={settings.tree}>
+      <span class="chev" class:open={settings.tree}><Glyph name="chevron" size={11} /></span>{t('folders')}
+    </button>
+    {#if settings.tree}<FolderTree />{/if}
+
     <div class="group">{t('drives')}</div>
     {#each sys.drives as d (d.path)}
       <button class="item drive" class:on={samePath(current, d.path)} data-drop={d.path} onclick={(e) => go(d.path, e)} onauxclick={(e) => go(d.path, e)}>
@@ -132,6 +138,24 @@
     text-transform: uppercase;
     letter-spacing: 0.04em;
     padding: 12px 10px 4px;
+  }
+  .fold {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    text-align: left;
+    padding-left: 4px;
+  }
+  .fold:hover {
+    color: var(--text2);
+  }
+  .chev {
+    display: flex;
+    transition: transform 0.12s;
+  }
+  .chev.open {
+    transform: rotate(90deg);
   }
   .item {
     width: 100%;

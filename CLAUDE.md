@@ -14,7 +14,7 @@ There are no tests yet. Pure logic (`util.rs` normalization/matcher, bulk-rename
 ## Layout
 
 - `src-tauri/src/lib.rs` — `AppState` and the `generate_handler!` list of every command
-- `fsops.rs` listing/rename/create/open · `jobs.rs` copy/move/delete with progress + cancel · `search.rs` search and folder sizes · `watch.rs` fs watcher · `util.rs` shared helpers
+- `fsops.rs` listing/rename/create/open · `jobs.rs` copy/move/delete with progress + cancel · `search.rs` search and folder sizes · `watch.rs` fs watcher · `archive.rs` zip compress/extract jobs · `shell.rs` Windows Explorer context menu + native icons (Windows only) · `util.rs` shared helpers
 - `src/lib/api.ts` — typed `invoke` wrappers; UI never calls `invoke` directly
 - `src/lib/store.svelte.ts` — app state and actions · `commands.ts` — palette commands + shortcuts · `i18n.svelte.ts` — `en` and `km` strings
 - Adding a backend command: use the `add-tauri-command` skill.

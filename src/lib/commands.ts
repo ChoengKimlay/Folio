@@ -1,11 +1,13 @@
 import { api } from './api'
 import { type Key } from './i18n.svelte'
-import { DRIVES } from './paths'
+import { t } from './i18n.svelte'
+import { DRIVES, isWin } from './paths'
 import {
-  activePane, activeTab, addTab, app, calcSizes, closeTab, copyText, copyToClipboard, deleteItems,
-  goBack, goForward, goUp, invertSelection, newFile, newFolder, openEntry, otherPane, panes, paste,
-  refresh, reopenTab, selectAll, selectOnly, selectRange, selectTab, settings, showProps, startRename,
-  stopSearch, targetEntries, targets, toast, toggleBookmark, transfer, ui, updateTitle, type Tab,
+  activePane, activeTab, addTab, app, calcSizes, closeTab, compressItems, copyText, copyToClipboard,
+  deleteItems, extractItems, flashKey, goBack, goForward, goUp, invertSelection, MAX_PANES, newFile,
+  newFolder, openEntry, otherPane, paste, refresh, reopenTab, selectAll, selectByPattern, selectOnly,
+  selectRange, selectTab, setPaneCount, settings, showProps, startFlash, startRename, stopSearch,
+  targetEntries, targets, toast, toggleBookmark, transfer, ui, updateTitle, type GroupBy, type Tab,
 } from './store.svelte'
 
 export type Command = { id: string; label?: Key; keys: string[]; run: () => void }
@@ -26,8 +28,22 @@ export const commands: Command[] = [
     keys: ['Alt+' + n],
     run: () => selectTab(app.activePane, n === 9 ? activePane().tabs.length - 1 : n - 1),
   })),
-  { id: 'toggleDual', label: 'toggleDual', keys: ['Ctrl+\\', 'F3'], run: toggleDual },
-  { id: 'switchPane', label: 'switchPane', keys: ['Tab'], run: switchPane },
+  { id: 'toggleDual', label: 'toggleDual', keys: ['Ctrl+\\', 'F3'], run: () => setPaneCount(settings.paneCount > 1 ? 1 : 2) },
+  ...[1, 2, 3, 4].map((n) => ({
+    id: 'layout' + n,
+    label: ('layout' + n) as Key,
+    keys: ['Ctrl+Alt+' + n],
+    run: () => setPaneCount(n),
+  })),
+  { id: 'switchPane', label: 'switchPane', keys: ['Tab'], run: () => switchPane(1) },
+  { id: 'prevPane', label: 'prevPane', keys: ['Shift+Tab'], run: () => switchPane(-1) },
+  { id: 'flashJump', label: 'flashJump', keys: ['Ctrl+J'], run: startFlash },
+  { id: 'selectPattern', label: 'selectPattern', keys: ['Ctrl+Shift+A'], run: () => selectByPattern(tab()) },
+  { id: 'groupBy', label: 'groupBy', keys: [], run: cycleGroup },
+  { id: 'compress', label: 'compress', keys: [], run: () => compressItems(tab()) },
+  { id: 'extract', label: 'extract', keys: [], run: () => extractItems(tab()) },
+  { id: 'duplicate', label: 'duplicate', keys: ['Ctrl+Shift+D'], run: () => duplicate(tab()) },
+  { id: 'moreOptions', label: 'moreOptions', keys: ['Shift+F10'], run: () => nativeMenuAtFocus() },
   { id: 'togglePreview', label: 'togglePreview', keys: ['Alt+P', 'Space'], run: () => (settings.preview = !settings.preview) },
   { id: 'toggleHidden', label: 'toggleHidden', keys: ['Ctrl+H'], run: () => (settings.showHidden = !settings.showHidden) },
   { id: 'toggleSidebar', label: 'toggleSidebar', keys: ['Ctrl+B'], run: () => (settings.sidebar = !settings.sidebar) },
@@ -63,7 +79,7 @@ export const commands: Command[] = [
   { id: 'openWith', label: 'openWith', keys: [], run: () => { const e = targetEntries(tab())[0]; if (e && !e.isDir) api.openWith(e.path).catch(errToast) } },
   { id: 'settings', label: 'settings', keys: ['Ctrl+,'], run: () => (app.settingsOpen = true) },
   { id: 'switchLang', label: 'switchLang', keys: ['Ctrl+Shift+L'], run: () => { settings.lang = settings.lang === 'en' ? 'km' : 'en'; queueMicrotask(updateTitle) } },
-  { id: 'toggleTheme', label: 'toggleTheme', keys: [], run: () => (settings.theme = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark') },
+  { id: 'toggleTheme', label: 'toggleTheme', keys: [], run: () => (settings.theme = document.documentElement.dataset.scheme === 'dark' ? 'light' : 'dark') },
 ]
 
 export function openPalette(text: string) {
@@ -77,23 +93,41 @@ function cycleTab(d: number) {
   selectTab(app.activePane, (p.active + d + n) % n)
 }
 
-function toggleDual() {
-  settings.dual = !settings.dual
-  if (!settings.dual) app.activePane = 0
-  else if (!panes[1].tabs.length) addTab(1, tab().path)
-  updateTitle()
-}
-
-function switchPane() {
-  if (!settings.dual) return
-  app.activePane = app.activePane === 0 ? 1 : 0
+function switchPane(d: number) {
+  const n = Math.min(MAX_PANES, settings.paneCount)
+  if (n < 2) return
+  app.activePane = (app.activePane + d + n) % n
   ui.focusList[app.activePane]()
   updateTitle()
 }
 
+const GROUPS: GroupBy[] = ['none', 'type', 'date']
+export const GROUP_LABEL: Record<GroupBy, Key> = { none: 'groupNone', type: 'type', date: 'modified' }
+function cycleGroup() {
+  settings.groupBy = GROUPS[(GROUPS.indexOf(settings.groupBy) + 1) % GROUPS.length]
+  toast(`${t('groupBy')}: ${t(GROUP_LABEL[settings.groupBy])}`)
+}
+
+export function duplicate(tb: Tab) {
+  if (tb.path !== DRIVES && !tb.searchActive) transfer('copy', targets(tb), tb.path)
+}
+
+/** Explorer's own context menu for the selection, at a client point in CSS px. Windows only. */
+export function nativeMenu(tb: Tab, x: number, y: number, extended = false) {
+  const p = targets(tb)
+  if (!p.length || !isWin) return
+  const r = window.devicePixelRatio || 1
+  api.shellMenu(p, Math.round(x * r), Math.round(y * r), extended).catch(errToast)
+}
+
+function nativeMenuAtFocus() {
+  const b = document.querySelector('.item.focus, .tile.focus')?.getBoundingClientRect()
+  nativeMenu(tab(), b ? b.left + 40 : 200, b ? b.bottom : 200)
+}
+
 function toOther(kind: 'copy' | 'move') {
-  if (!settings.dual) {
-    toggleDual()
+  if (settings.paneCount < 2) {
+    setPaneCount(2)
     return
   }
   transfer(kind, targets(tab()), otherPane().tab.path)
@@ -122,11 +156,19 @@ export function keyString(e: KeyboardEvent) {
   return parts.join('+')
 }
 
-const keyMap = new Map<string, Command>()
-for (const c of commands) for (const k of c.keys) keyMap.set(k, c)
+/** A command's keys after the user's overrides (Settings → Keyboard shortcuts). */
+export const keysOf = (c: Command) => settings.keys[c.id] ?? c.keys
+
+// Rebuilt per key press: ~70 commands, and overrides can change at any time.
+function keyMap() {
+  const m = new Map<string, Command>()
+  for (const c of commands) for (const k of keysOf(c)) m.set(k, c)
+  return m
+}
 
 export function shortcutFor(id: string) {
-  return commands.find((c) => c.id === id)?.keys[0] ?? ''
+  const c = commands.find((x) => x.id === id)
+  return c ? (keysOf(c)[0] ?? '') : ''
 }
 
 function isPrintable(e: KeyboardEvent) {
@@ -141,10 +183,15 @@ const BROWSER_KEYS = new Set(['F5', 'Ctrl+R', 'Ctrl+Shift+R', 'Ctrl+F5', 'Ctrl+P
 export function handleKey(e: KeyboardEvent) {
   if (BROWSER_KEYS.has(keyString(e))) e.preventDefault()
   if (app.dialog || app.palette || app.settingsOpen || app.bulkRename) return
-  if (app.menu) {
-    if (e.key === 'Escape') app.menu = null
+  if (app.menu) return // ContextMenu handles its own keys
+  if (app.flash) {
+    e.preventDefault()
+    if (/^Key[A-Z]$/.test(e.code) && !e.ctrlKey && !e.altKey) flashKey(e.code.slice(3).toLowerCase(), e.shiftKey)
+    else if (e.key === 'Backspace') app.flash.typed = app.flash.typed.slice(0, -1)
+    else if (!['Shift', 'Control', 'Alt', 'Meta'].includes(e.key)) app.flash = null
     return
   }
+  const keys = keyMap()
   const el = e.target as HTMLElement
   const inInput = el?.closest?.('input, textarea, select, [contenteditable]')
   const ks = keyString(e)
@@ -153,7 +200,7 @@ export function handleKey(e: KeyboardEvent) {
     // Only a few global shortcuts work while typing
     if (['Ctrl+P', 'Ctrl+Shift+P', 'F1', 'Ctrl+T', 'Ctrl+W', 'Ctrl+Tab', 'Ctrl+Shift+Tab', 'F5', 'Ctrl+R'].includes(ks)) {
       e.preventDefault()
-      keyMap.get(ks)?.run()
+      keys.get(ks)?.run()
     }
     return
   }
@@ -163,7 +210,7 @@ export function handleKey(e: KeyboardEvent) {
     return
   }
 
-  const cmd = keyMap.get(ks)
+  const cmd = keys.get(ks)
   if (cmd) {
     e.preventDefault()
     cmd.run()
