@@ -5,6 +5,7 @@ import { DRIVES, TRASH, basename, driveOf, driveTitle, isInside, join, parent, s
 import { collator, kindOf, makeMatcher, type Kind } from './format'
 import { i18n, t, type Key, type Lang } from './i18n.svelte'
 import type { GlyphName } from './components/Glyph.svelte'
+import { dock, isLeaf, type Dock, type Split } from './layout'
 
 // ------------------------------------------------------------------ persistence
 
@@ -33,9 +34,7 @@ export const THEMES: Theme[] = ['dark', 'light', 'system', 'midnight', 'slate', 
 const LIGHT_THEMES = new Set<Theme>(['light', 'sepia'])
 export const MAX_PANES = 4
 
-/** Pane layout as a split tree (FilePilot's split right / split bottom). Leaves are panes 0..n-1. */
-export type Split = { pane: number } | { dir: 'row' | 'col'; kids: Split[]; sizes: number[] }
-export const isLeaf = (s: Split): s is { pane: number } => 'pane' in s
+export { isLeaf, type Split } from './layout'
 /** Panes whose tab row runs along the window's top edge, left to right. */
 export const topPanes = (s: Split): number[] => (isLeaf(s) ? [s.pane] : s.dir === 'col' ? topPanes(s.kids[0]) : s.kids.flatMap(topPanes))
 
@@ -59,7 +58,7 @@ const defaultSettings = {
   paneCount: 1,
   split: null as Split | null,
   groupBy: 'none' as GroupBy,
-  /** Closed sidebar groups: 'recents' | 'bookmarks' | 'storage' | 'places' | 'folders' */
+  /** Closed sidebar groups: 'recents' | 'bookmarks' | 'storage' | 'places' */
   sideClosed: [] as string[],
   nativeIcons: true,
   /** Windows' own right-click items appended to Folio's file list menus */
@@ -87,7 +86,6 @@ const defaultSettings = {
   sortDir: 1 as 1 | -1,
   zoom: 1,
   askTrash: false,
-  autoSizes: false,
   fontSize: 13,
   dirOrder: 'first' as 'first' | 'last' | 'mixed', // folders first, files first, or mixed
   sidebarWidth: 220,
@@ -98,7 +96,6 @@ export type Settings = typeof defaultSettings
 
 function loadSettings(): Settings {
   const s = load('folio.settings', defaultSettings) as Settings & { dual?: boolean; foldersFirst?: boolean; tree?: boolean }
-  if (s.tree === false && !s.sideClosed.includes('folders')) s.sideClosed = [...s.sideClosed, 'folders'] // older folder-tree toggle
   delete s.tree
   s.cols = { ...defaultSettings.cols, ...s.cols } // load() merges one level deep; new columns need widths
   if (s.foldersFirst === false && s.dirOrder === 'first') s.dirOrder = 'mixed' // older "folders first" checkbox
@@ -137,6 +134,8 @@ export const layouts: Layout[] = $state(loadArr('folio.layouts'))
 export const visits: Record<string, { n: number; t: number }> = $state(load('folio.visits', {} as Record<string, { n: number; t: number }>))
 /** Content zoom per folder (like FilePilot): lowercased path -> scale. Missing = 1. */
 export const zooms: Record<string, number> = $state(load('folio.zoom', {} as Record<string, number>))
+// zoom is only saved with a remembered view now: entries kept for other folders (older builds) are dropped
+for (const k of Object.keys(zooms)) if (!folderViews[k]) delete zooms[k]
 
 /** Extra windows (Ctrl+N) open with ?path=…; they never save settings or the session over the main window's. */
 export const SECONDARY = new URLSearchParams(location.search).has('path')
@@ -208,11 +207,15 @@ export class Tab {
   searchResults: Entry[] = $state.raw([])
   searchId = 0
   dirSizes: Map<string, Omit<DirSize, 'path'>> = $state.raw(new Map())
+  /** The folder whose sizes this tab has a run for; '' = none yet (the file list starts one when it shows the tab) */
+  sizedFor = $state('')
   space: { free: number; total: number } | null = $state(null)
   renaming: string | null = $state(null)
   /** Per-tab view / grouping (set when the folder has a remembered view); null = the global setting */
   viewMode: ViewMode | null = $state(null)
   groupOverride: GroupBy | null = $state(null)
+  /** Zoom changed in a folder without a remembered view: unsaved, like viewMode; null = the default */
+  zoom: number | null = $state(null)
   /** Key of the folderViews entry this tab follows, if any */
   remembered: string | null = $state(null)
   /** Tree view: expanded folder -> its children */
@@ -320,7 +323,12 @@ export const app = $state({
   drag: null as null | { paths: string[]; x: number; y: number; target: string | null; copy: boolean },
   /** Flash jump: hint label -> item, and the letters typed so far */
   flash: null as null | { hints: Map<string, { pane: number; path: string }>; typed: string },
-  viewPopup: false,
+  /** the view / zoom popup above the active pane's view button; 'peek': opened by Ctrl+wheel, closes by itself */
+  viewPopup: false as boolean | 'peek',
+  /** bumped on every Ctrl+wheel zoom, so a peeking view popup stays open while the wheel turns */
+  zoomTick: 0,
+  /** a pane being dragged by its grip: where it would land (`dst` null while over no other pane) */
+  paneDrag: null as null | { src: number; dst: number | null; where: Dock },
   /** window is fullscreen (kept by WindowControls): no maximise button, no drag regions */
   fullscreen: false,
 })
@@ -447,6 +455,7 @@ export async function navigate(tab: Tab, path: string, opts: { push?: boolean; s
     tab.canBack = tab.hIndex > 0
     tab.canFwd = tab.hIndex < tab.history.length - 1
     tab.dirSizes = new Map()
+    tab.sizedFor = ''
     if (changed) {
       tab.collapsed = new Set()
       tab.hiddenTypes = new Set()
@@ -464,7 +473,6 @@ export async function navigate(tab: Tab, path: string, opts: { push?: boolean; s
       addRecent(path)
       api.watch(tab.id, path).catch(() => {})
       api.diskSpace(path).then((s) => (tab.space = s)).catch(() => {})
-      if (settings.autoSizes) calcSizes(tab)
     } else {
       api.unwatch(tab.id).catch(() => {})
     }
@@ -486,7 +494,10 @@ export async function refresh(tab: Tab) {
     const entries =
       tab.path === DRIVES ? (await loadDrives(), sys.drives.map(driveEntry)) : tab.path === TRASH ? await binEntries() : await api.listDir(tab.path)
     if (seq !== tab.navSeq) return
+    const had = new Set(tab.entries.map((e) => e.path))
     tab.entries = entries
+    // a folder that just appeared gets its size too (the run restarts with every folder still unmeasured)
+    if (entries.some((e) => e.isDir && !had.has(e.path))) calcSizes(tab, true)
     const all = [...entries]
     if (tab.treeOpen.size) {
       const open = new Map<string, Entry[]>()
@@ -650,6 +661,15 @@ export function closePane(idx: number) {
   settings.paneCount = n - 1
   if (app.activePane === idx) app.activePane = Math.max(0, idx - 1)
   else if (app.activePane > idx) app.activePane--
+  saveSession()
+  updateTitle()
+}
+
+/** Drag pane `src` onto pane `dst`: dock it beside `dst`, or swap the two (`center`). */
+export function movePane(src: number, dst: number, where: Dock) {
+  if (!settings.split || src === dst) return
+  settings.split = dock($state.snapshot(settings.split) as Split, src, dst, where)
+  app.activePane = src
   saveSession()
   updateTitle()
 }
@@ -906,9 +926,13 @@ export function stopSearch(tab: Tab) {
   tab.focus = tab.view[0]?.path ?? null
 }
 
-export function calcSizes(tab: Tab) {
-  const dirs = tab.entries.filter((e) => e.isDir && !e.isLink).map((e) => e.path)
-  if (dirs.length && tab.path !== DRIVES && tab.path !== TRASH) api.dirSizesStart(dirs).catch(() => {})
+/** Folder sizes and counts for the tab's folder, in the background (always on, like File Pilot).
+ *  `onlyNew`: only folders without a size yet (after a refresh found new ones), restarting the tab's run with every folder still unmeasured. */
+export function calcSizes(tab: Tab, onlyNew = false) {
+  tab.sizedFor = tab.path
+  if (tab.path === DRIVES || tab.path === TRASH) return
+  const dirs = tab.entries.filter((e) => e.isDir && !e.isLink && !(onlyNew && tab.dirSizes.has(e.path))).map((e) => e.path)
+  if (dirs.length) api.dirSizesStart(tab.id, dirs).catch(() => {})
 }
 
 // ------------------------------------------------------------------ file operations
@@ -1062,7 +1086,7 @@ export const groupOf = (tab: Tab): GroupBy => tab.groupOverride ?? settings.grou
 export function viewLabel(tab: Tab): Key {
   const v = viewOf(tab)
   if (v !== 'grid') return v === 'details' ? 'viewDetails' : v === 'tree' ? 'viewTree' : 'viewList'
-  const z = zoomOf(tab.path)
+  const z = zoomOf(tab)
   return z < 1 ? 'viewMedium' : z < 1.75 ? 'viewLarge' : 'viewXL'
 }
 
@@ -1085,14 +1109,15 @@ function applyFolderView(tab: Tab, path: string) {
     tab.sortDir = r.sortDir
     tab.viewMode = r.view
     tab.groupOverride = r.groupBy
-  } else if (tab.remembered) {
-    // leaving a remembered folder: back to the defaults
+  } else {
+    // a folder without a remembered view: the defaults, dropping unsaved changes made in the last folder
     tab.remembered = null
     tab.viewMode = null
     tab.groupOverride = null
     tab.sortKey = settings.sortKey
     tab.sortDir = settings.sortDir
   }
+  tab.zoom = null
 }
 
 /** Whether the tab's folder has its own remembered view, follows an ancestor's, or has none. */
@@ -1117,11 +1142,12 @@ export function setFolderScope(tab: Tab, scope: 'none' | 'this' | 'sub') {
   const k = tab.path.toLowerCase()
   if (scope === 'none') {
     delete folderViews[k]
-    delete zooms[k] // the default zoom applies again too (not setZoom: that would now hit an ancestor's entry)
+    delete zooms[k] // the default zoom applies again too
   } else {
-    const z = zoomOf(tab.path) // keep the zoom the folder was showing, e.g. an ancestor's
+    const z = zoomOf(tab) // keep the zoom the folder was showing, e.g. an ancestor's or an unsaved one
     folderViews[k] = { sortKey: savedSort(tab), sortDir: tab.sortDir, view: viewOf(tab), groupBy: groupOf(tab), sub: scope === 'sub' }
-    setZoom(tab.path, z)
+    delete zooms[k]
+    if (z !== 1) zooms[k] = z
   }
   // every open tab at or under this folder (this one too) follows the change
   for (const t of allTabs()) if (isInside(t.path, tab.path)) applyFolderView(t, t.path)
@@ -1133,13 +1159,30 @@ export function restoreView(tab: Tab) {
   setView(tab, settings.view)
   setGroup(tab, settings.groupBy)
   setSort(tab, settings.sortKey, settings.sortDir)
-  setZoom(tab.path, settings.zoom)
+  setZoom(tab, settings.zoom)
+  // no remembered view: follow the default again, even after it changes
+  if (!tab.remembered) {
+    tab.viewMode = null
+    tab.groupOverride = null
+    tab.zoom = null
+  }
+}
+
+/** File Pilot's "modified, not saved": a folder without a remembered view whose view, grouping or sort differs from the default. */
+export function viewChanged(tab: Tab) {
+  if (tab.remembered || tab.path === DRIVES || tab.path === TRASH || tab.searchActive) return false
+  return viewOf(tab) !== settings.view || groupOf(tab) !== settings.groupBy || savedSort(tab) !== settings.sortKey || tab.sortDir !== settings.sortDir || zoomOf(tab) !== settings.zoom
 }
 
 /** Make the tab's current view, grouping, sort and zoom the default for folders without their own. */
 export function setDefaultView(tab: Tab) {
   if (tab.path === DRIVES || tab.path === TRASH) return
-  Object.assign(settings, { view: viewOf(tab), groupBy: groupOf(tab), sortKey: savedSort(tab), sortDir: tab.sortDir, zoom: zoomOf(tab.path) })
+  Object.assign(settings, { view: viewOf(tab), groupBy: groupOf(tab), sortKey: savedSort(tab), sortDir: tab.sortDir, zoom: zoomOf(tab) })
+  if (!tab.remembered) {
+    tab.viewMode = null
+    tab.groupOverride = null
+    tab.zoom = null
+  }
 }
 
 /** Write the tab's current sort / view / grouping into its remembered folder view, if it has one. */
@@ -1148,22 +1191,16 @@ export function rememberView(tab: Tab) {
   if (r) Object.assign(r, { sortKey: savedSort(tab), sortDir: tab.sortDir, view: viewOf(tab), groupBy: groupOf(tab) })
 }
 
+/** Saved into the folder's remembered view; without one it stays with the tab, unsaved (like sort), until
+ *  "This folder" or "Set as default" saves it or "Restore view" drops it. */
 export function setView(tab: Tab, v: ViewMode) {
   if (tab.path === DRIVES) return // always Details there
-  if (tab.remembered) tab.viewMode = v
-  else {
-    settings.view = v
-    tab.viewMode = null
-  }
+  tab.viewMode = v
   rememberView(tab)
 }
 
 export function setGroup(tab: Tab, g: GroupBy) {
-  if (tab.remembered) tab.groupOverride = g
-  else {
-    settings.groupBy = g
-    tab.groupOverride = null
-  }
+  tab.groupOverride = g
   tab.collapsed = new Set()
   rememberView(tab)
 }
@@ -1276,22 +1313,20 @@ export const ZOOM_MIN = 0.6
 export const ZOOM_MAX = 3
 export const FONT_MIN = 11
 export const FONT_MAX = 20
-// Zoom lives with the folder whose view applies (an ancestor's, for an inherited view)
-const zoomKey = (path: string) => findView(path)?.[0] ?? path.toLowerCase()
-// A saved view with no zoom entry is 100% (views saved before the default zoom existed); other folders use the default
-const zoomBase = (k: string) => (folderViews[k] ? 1 : settings.zoom)
-
-/** Item size in this folder's listing: icons, rows, thumbnails. Remembered per folder. */
-export function zoomOf(path: string) {
-  const k = zoomKey(path)
-  return zooms[k] ?? zoomBase(k)
+// A remembered view keeps its zoom (per folder; an inherited view's lives with the ancestor) and saves every change;
+// elsewhere a zoom change is unsaved, held by the tab like its view (File Pilot), until saved or the tab moves on
+/** Item size in the tab's listing: icons, rows, thumbnails. */
+export function zoomOf(tab: Tab) {
+  // a saved view with no zoom entry is 100% (views saved before the default zoom existed)
+  return tab.remembered ? (zooms[tab.remembered] ?? 1) : (tab.zoom ?? settings.zoom)
 }
 
-export function setZoom(path: string, z: number) {
-  const k = zoomKey(path)
+export function setZoom(tab: Tab, z: number) {
   z = Math.round(Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, z)) * 100) / 100
+  const k = tab.remembered
+  if (!k) return void (tab.zoom = z)
   delete zooms[k] // re-insert last, so the oldest entries are trimmed first
-  if (z !== zoomBase(k)) zooms[k] = z
+  if (z !== 1) zooms[k] = z
   const keys = Object.keys(zooms)
   for (const old of keys.slice(0, Math.max(0, keys.length - 500))) delete zooms[old]
 }
@@ -1436,7 +1471,7 @@ let pendingSizes: DirSize[] = []
 // Settings that follow the main window live in extra windows (layout and pane settings stay per window)
 const SYNCED = [
   'lang', 'theme', 'accent', 'fontSize', 'showHidden', 'keys', 'nativeIcons', 'showExt', 'altRows', 'rowSpacing',
-  'dirOrder', 'vimKeys', 'pinned', 'checkboxes', 'dimInactive', 'showFiles', 'showFolders', 'autoSizes', 'askTrash', 'shellItems',
+  'dirOrder', 'vimKeys', 'pinned', 'checkboxes', 'dimInactive', 'showFiles', 'showFolders', 'askTrash', 'shellItems',
 ] as const
 
 function syncFromOtherWindows(e: StorageEvent) {
@@ -1526,6 +1561,8 @@ function listenEvents() {
   listen<JobDone>('job-done', (e) => {
     const d = e.payload
     delete jobs[d.id]
+    // a move stops every size scan (they would block its rename): the shown tabs start theirs again
+    if (d.kind === 'move') for (const tab of allTabs()) tab.sizedFor = ''
     if (d.kind === 'trash') refreshPath(TRASH)
     if (d.cancelled) toast(t('cancelled'))
     else if (d.errors.length) {

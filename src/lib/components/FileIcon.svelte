@@ -7,12 +7,15 @@
   import Icon from './Icon.svelte'
 
   let { entry, kind, size = 18 }: { entry: Entry; kind: Kind; size?: number } = $props()
-  const src = $derived(settings.nativeIcons && kind !== 'drive' ? nativeIcon(entry) : undefined)
+  const native = $derived(settings.nativeIcons && kind !== 'drive')
+  // large tiles get Windows' 256px icon when the type has one; the 48px one stops growing at 64px (it only blurs)
+  const big = $derived(native && size > 64 ? nativeIcon(entry, true) : undefined)
+  const src = $derived(big ?? (native ? nativeIcon(entry) : undefined))
+  const px = $derived(Math.min(size, big ? 256 : 64))
 </script>
 
 {#if src}
-  <!-- Windows icons are 48px bitmaps: past 64px they only get blurry -->
-  <img {src} width={Math.min(size, 64)} height={Math.min(size, 64)} alt="" draggable="false" />
+  <img {src} width={px} height={px} alt="" draggable="false" />
 {:else}
   <Icon {kind} {size} />
 {/if}

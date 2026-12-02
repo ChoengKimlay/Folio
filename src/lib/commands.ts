@@ -7,7 +7,7 @@ import { t } from './i18n.svelte'
 import { collator } from './format'
 import { DRIVES, TRASH, driveTitle, isInside, isWin, parent, samePath } from './paths'
 import {
-  activePane, activeTab, addTab, app, calcSizes, closeTab, closeTabs, compressItems, duplicateTab, shiftTab, copyText, copyToClipboard,
+  activePane, activeTab, addTab, app, closeTab, closeTabs, compressItems, duplicateTab, shiftTab, copyText, copyToClipboard,
   deleteItems, extractItems, flashKey, goBack, goForward, goUp, invertSelection, MAX_PANES, newFile,
   newFolder, openEntry, otherPane, paste, refresh, reopenTab, selectAll, selectByPattern, selectOnly,
   selectRange, selectTab, setPaneCount, setZoom, settings, stepFont, zoomOf, showProps, startFlash, startRename, stopSearch,
@@ -53,7 +53,7 @@ export const commands: Command[] = [
   { id: 'duplicate', label: 'duplicate', keys: ['Ctrl+Shift+D'], run: () => duplicate(tab()) },
   { id: 'zoomIn', label: 'zoomIn', keys: ['Ctrl+Alt+='], run: () => zoomBy(0.25) },
   { id: 'zoomOut', label: 'zoomOut', keys: ['Ctrl+Alt+-'], run: () => zoomBy(-0.25) },
-  { id: 'zoomReset', label: 'zoomReset', keys: ['Ctrl+Alt+0'], run: () => setZoom(tab().path, 1) },
+  { id: 'zoomReset', label: 'zoomReset', keys: ['Ctrl+Alt+0'], run: () => setZoom(tab(), 1) },
   { id: 'fontUp', label: 'fontUp', keys: ['Ctrl+Shift+='], run: () => stepFont(1) },
   { id: 'fontDown', label: 'fontDown', keys: ['Ctrl+-'], run: () => stepFont(-1) },
   { id: 'fontReset', label: 'fontReset', keys: ['Ctrl+0'], run: () => stepFont(0) },
@@ -133,7 +133,7 @@ export const commands: Command[] = [
     run: () => {
       if (tab().path === DRIVES) return
       setView(tab(), 'grid')
-      setZoom(tab().path, z)
+      setZoom(tab(), z)
     },
   })),
   // This PC is always Details: no view menu there
@@ -166,7 +166,6 @@ export const commands: Command[] = [
   { id: 'focusFilter', label: 'focusFilter', keys: ['Ctrl+F'], run: () => ui.focusFilter[app.activePane]() },
   { id: 'searchSub', label: 'searchSub', keys: ['Ctrl+Shift+F'], run: () => ui.focusFilter[app.activePane]('\u0000search') },
   { id: 'focusAddress', label: 'focusAddress', keys: ['Ctrl+L', 'Alt+D'], run: () => ui.editAddress[app.activePane]() },
-  { id: 'calcSizes', label: 'calcSizes', keys: ['Alt+R'], run: () => calcSizes(tab()) },
   { id: 'copyToOther', label: 'copyToOther', keys: ['Shift+F5'], run: () => toOther('copy') },
   { id: 'moveToOther', label: 'moveToOther', keys: ['Shift+F6'], run: () => toOther('move') },
   { id: 'properties', label: 'properties', keys: ['Alt+Enter'], run: () => { const e = targetEntries(tab())[0]; if (e) showProps(e) } },
@@ -189,7 +188,7 @@ function cycleTab(d: number) {
 
 /** Grow / shrink items in the active folder (Ctrl+wheel does the same in finer steps). */
 export function zoomBy(d: number) {
-  setZoom(tab().path, zoomOf(tab().path) + d)
+  setZoom(tab(), zoomOf(tab()) + d)
 }
 
 function switchPane(d: number) {
@@ -568,8 +567,8 @@ export function mainMenu(e: MouseEvent) {
   const item = commandItem
   app.menu = { x: r.left, y: r.bottom, items: [
     item('palette', 'search'),
-    item('settings', 'gear'),
     'sep',
+    item('toggleDual', 'split', () => settings.paneCount > 1),
     ...[1, 2, 3, 4].map((n) => item('layout' + n, 'layout', () => settings.paneCount === n)),
     item('splitRight', 'split'),
     item('splitDown', 'layout'),
@@ -580,5 +579,8 @@ export function mainMenu(e: MouseEvent) {
     item('toggleSidebar', 'sidebar', () => settings.sidebar),
     item('togglePreview', 'preview', () => settings.preview),
     item('toggleHidden', 'eye', () => settings.showHidden),
+    'sep',
+    item('switchLang', 'globe'),
+    item('settings', 'gear'),
   ] }
 }

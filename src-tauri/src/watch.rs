@@ -34,4 +34,5 @@ pub fn watch_dir(app: AppHandle, state: State<'_, AppState>, key: String, path: 
 #[tauri::command]
 pub fn unwatch_dir(state: State<'_, AppState>, key: String) {
     state.watchers.lock().unwrap().remove(&key);
+    crate::search::dir_sizes_cancel(state, key);
 }

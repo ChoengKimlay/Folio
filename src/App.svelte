@@ -1,13 +1,12 @@
 <script lang="ts">
   import { onMount } from 'svelte'
   import { getCurrentWebview } from '@tauri-apps/api/webview'
-  import { handleKey, runCommand } from './lib/commands'
-  import { formatSize } from './lib/format'
-  import { t } from './lib/i18n.svelte'
-  import { DRIVES } from './lib/paths'
+  import { getCurrentWindow } from '@tauri-apps/api/window'
+  import { handleKey } from './lib/commands'
+  import { api } from './lib/api'
+  import { DRIVES, isWin, parent, samePath } from './lib/paths'
   import {
-    activeTab, app, dropOn, goBack, goForward, init, settings, panes, updateTitle, zoomOf, setZoom, viewLabel,
-    isLeaf, type Split,
+    activeTab, app, dropOn, toast, goBack, goForward, init, settings, panes, updateTitle, isLeaf, type Split,
   } from './lib/store.svelte'
   import Pane from './lib/components/Pane.svelte'
   import Sidebar from './lib/components/Sidebar.svelte'
@@ -18,25 +17,12 @@
   import Settings from './lib/components/Settings.svelte'
   import BulkRename from './lib/components/BulkRename.svelte'
   import Overlay from './lib/components/Overlay.svelte'
-  import Glyph from './lib/components/Glyph.svelte'
   import ViewPopup from './lib/components/ViewPopup.svelte'
   import WindowControls from './lib/components/WindowControls.svelte'
+  import Tooltip from './lib/components/Tooltip.svelte'
 
   let ready = $state(false)
   const tab = $derived(ready ? activeTab() : null)
-
-  const status = $derived.by(() => {
-    if (!tab) return { sel: 0, size: 0 }
-    let size = 0
-    let sel = 0
-    if (tab.selected.size) {
-      for (const e of tab.view) if (tab.selected.has(e.path)) {
-        sel++
-        size += e.isDir ? (tab.dirSizes.get(e.path)?.size ?? 0) : e.size
-      }
-    }
-    return { sel, size }
-  })
 
   // ---------------------------------------------------------------- drag & drop (internal)
   function dropTargetAt(x: number, y: number) {
@@ -44,8 +30,21 @@
     return el?.dataset.drop ?? null
   }
 
+  // Paths last dragged out to another app, to recognise them if they're dropped back onto Folio
+  let outgoing: string[] = []
+
   function onPointerMove(e: PointerEvent) {
     if (!app.drag) return
+    // Clearly left the window with the button held (a few px of overshoot at the sidebar or tab row doesn't count):
+    // hand the drag to Windows, so other apps (Telegram, a browser) can take the files
+    const M = 8
+    if (isWin && (e.clientX < -M || e.clientY < -M || e.clientX >= innerWidth + M || e.clientY >= innerHeight + M)) {
+      const paths = app.drag.paths
+      app.drag = null // the webview gets no pointerup once the OS drag owns the mouse
+      outgoing = paths
+      api.dragOut(paths).catch((err) => toast(String(err), 'error'))
+      return
+    }
     app.drag.x = e.clientX
     app.drag.y = e.clientY
     app.drag.copy = e.ctrlKey
@@ -99,6 +98,30 @@
     // No middle-click autoscroll
     const mid = (e: MouseEvent) => { if (e.button === 1) e.preventDefault() }
     window.addEventListener('mousedown', mid)
+    // Title bar (elements marked data-titlebar, clicked directly): double-click maximises / restores; a drag
+    // starts only once the pointer moves. Tauri's own drag region starts the OS move loop on the first
+    // press of a double-click, which on a maximised window ate the second click and lost the restore rect.
+    const win = getCurrentWindow()
+    const bar = (e: MouseEvent) => {
+      const el = e.target as HTMLElement
+      if (e.button !== 0 || !el.hasAttribute?.('data-titlebar')) return
+      e.preventDefault()
+      if (e.detail === 2) return void win.toggleMaximize().catch(() => {})
+      if (e.detail !== 1) return
+      const [x0, y0] = [e.screenX, e.screenY]
+      const move = (ev: MouseEvent) => {
+        if (Math.abs(ev.screenX - x0) + Math.abs(ev.screenY - y0) < 4) return
+        stop()
+        if (ev.buttons & 1) win.startDragging().catch(() => {})
+      }
+      const stop = () => {
+        window.removeEventListener('mousemove', move)
+        window.removeEventListener('mouseup', stop)
+      }
+      window.addEventListener('mousemove', move)
+      window.addEventListener('mouseup', stop)
+    }
+    window.addEventListener('mousedown', bar)
     // No browser context menu outside text fields
     const ctx = (e: MouseEvent) => {
       if (!(e.target as HTMLElement).closest('input, textarea, pre')) e.preventDefault()
@@ -112,7 +135,15 @@
         const p = ev.payload
         if (p.type !== 'drop') return
         const ratio = window.devicePixelRatio || 1
-        const target = dropTargetAt(p.position.x / ratio, p.position.y / ratio) ?? activeTab().path
+        const hit = dropTargetAt(p.position.x / ratio, p.position.y / ratio)
+        // Our own drag-out came back (matched by its paths, not timing): only onto a folder under the pointer,
+        // never the active-tab fallback, and as the copy Windows showed; nothing when it's their own folder
+        const back = p.paths.length === outgoing.length && p.paths.every((x) => outgoing.some((o) => samePath(o, x)))
+        if (back) {
+          if (hit && hit !== DRIVES && !p.paths.every((x) => samePath(parent(x) ?? '', hit))) dropOn(hit, p.paths, true)
+          return
+        }
+        const target = hit ?? activeTab().path
         if (target !== DRIVES) dropOn(target, p.paths, true)
       })
       .then((u) => (unlisten = u))
@@ -125,6 +156,7 @@
       window.removeEventListener('pointerdown', endFlash)
       window.removeEventListener('mouseup', mouse)
       window.removeEventListener('mousedown', mid)
+      window.removeEventListener('mousedown', bar)
       window.removeEventListener('contextmenu', ctx)
       unlisten?.()
     }
@@ -142,32 +174,6 @@
     {/if}
   </div>
 
-  <footer class="status">
-    {#if status.sel}
-      <span>{t('selected', { n: status.sel })}{status.size ? ` · ${formatSize(status.size)}` : ''}</span>
-    {/if}
-    {#if tab?.space}
-      <span class="dim">{status.sel ? '· ' : ''}{t('free', { x: formatSize(tab.space.free), y: formatSize(tab.space.total) })}</span>
-    {/if}
-    {#if tab}
-      <button class="zoom" onclick={() => setZoom(tab.path, 1)} title={t('zoomReset')}>{t('zoom')} {Math.round(zoomOf(tab.path) * 100)}%</button>
-    {/if}
-    <span class="hint ellipsis">{t('typeToFilterHint')}</span>
-    <div class="toggles">
-      <button class="icon-btn" class:on={settings.paneCount > 1} onclick={() => runCommand('toggleDual')} title="{t('toggleDual')} (F3)"><Glyph name="split" size={15} /></button>
-      <button class="icon-btn" class:on={settings.preview} onclick={() => (settings.preview = !settings.preview)} title="{t('togglePreview')} (Alt+P)"><Glyph name="preview" size={15} /></button>
-      {#if tab && tab.path !== DRIVES}
-        {@const label = viewLabel(tab)}
-        <button class="view-btn" class:on={app.viewPopup} onclick={() => runCommand('viewMenu')} title={t('viewMenu')}>
-          <Glyph name={label === 'viewList' || label === 'viewTree' || label === 'viewDetails' ? 'list' : 'grid'} size={15} />
-          {t(label)}
-        </button>
-      {/if}
-      <button class="icon-btn" class:on={settings.showHidden} onclick={() => (settings.showHidden = !settings.showHidden)} title="{t('toggleHidden')} (Ctrl+H)"><Glyph name="eye" size={15} /></button>
-      <button class="lang" onclick={() => { settings.lang = settings.lang === 'en' ? 'km' : 'en'; queueMicrotask(updateTitle) }} title={t('switchLang')}>{settings.lang === 'en' ? 'ខ្មែរ' : 'EN'}</button>
-      <button class="icon-btn" onclick={() => (app.settingsOpen = true)} title="{t('settings')} (Ctrl+,)"><Glyph name="gear" size={15} /></button>
-    </div>
-  </footer>
 </div>
 
 {#snippet node(s: Split)}
@@ -194,6 +200,7 @@
 {#if app.settingsOpen}<Settings />{/if}
 {#if app.bulkRename}<BulkRename />{/if}
 <Overlay />
+<Tooltip />
 
 <style>
   .app {
@@ -242,69 +249,5 @@
   }
   .gutter:hover {
     background: var(--accent);
-  }
-  .status {
-    flex: none;
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    height: calc(var(--fs) * 2.4);
-    padding: 0 6px 0 12px;
-    border-top: 1px solid var(--border);
-    background: var(--panel);
-    color: var(--text2);
-    font-size: 0.9em;
-    white-space: nowrap;
-  }
-  .dim,
-  .hint {
-    color: var(--text3);
-  }
-  .hint {
-    flex: 1;
-    text-align: center;
-    min-width: 0;
-  }
-  .toggles {
-    display: flex;
-    align-items: center;
-    gap: 1px;
-  }
-  .toggles .icon-btn {
-    width: 26px;
-    height: 24px;
-  }
-  .zoom {
-    padding: 0 6px;
-    border-radius: var(--radius);
-    color: var(--accent);
-  }
-  .zoom:hover {
-    background: var(--hover);
-  }
-  .view-btn {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    padding: 0 8px;
-    height: 24px;
-    border-radius: var(--radius);
-    color: var(--text2);
-  }
-  .view-btn:hover,
-  .view-btn.on {
-    background: var(--hover);
-    color: var(--text);
-  }
-  .lang {
-    padding: 0 8px;
-    height: 24px;
-    border-radius: var(--radius);
-    color: var(--text2);
-    line-height: 24px;
-  }
-  .lang:hover {
-    background: var(--hover);
-    color: var(--text);
   }
 </style>

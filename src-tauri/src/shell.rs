@@ -29,7 +29,7 @@ use windows::Win32::UI::Shell::{
     RemoveWindowSubclass, SHBindToParent, SHCreateItemFromParsingName, SHGetDesktopFolder, SHGetFileInfoW,
     SHGetImageList, SHParseDisplayName, SetWindowSubclass, CMF_EXPLORE, CMF_EXTENDEDVERBS, CMF_NORMAL,
     CMINVOKECOMMANDINFO, CMINVOKECOMMANDINFOEX, CMIC_MASK_PTINVOKE, GCS_VERBA, GCS_VERBW, SHFILEINFOW, SHGFI_SYSICONINDEX, SHGFI_USEFILEATTRIBUTES,
-    SHIL_EXTRALARGE, SIIGBF_RESIZETOFIT, SIIGBF_THUMBNAILONLY,
+    SHIL_EXTRALARGE, SHIL_JUMBO, SIIGBF_RESIZETOFIT, SIIGBF_THUMBNAILONLY,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreatePopupMenu, CreateWindowExW, DestroyIcon, DestroyMenu, DestroyWindow, DispatchMessageW, GetIconInfo,
@@ -66,6 +66,43 @@ pub async fn shell_menu(window: tauri::WebviewWindow, paths: Vec<String>, x: i32
         })
         .map_err(es)?;
     tauri::async_runtime::spawn_blocking(move || rx.recv().map_err(es)?).await.map_err(es)?
+}
+
+/// Drag `paths` out of Folio into another app (Telegram, a browser, the desktop) with the shell's own
+/// data object, as Explorer does. Copy only: a "move" drop would let the target remove the source files.
+/// Runs the modal OLE drag loop on the main thread and returns once the drop (or cancel) is done.
+#[tauri::command]
+pub async fn drag_out(window: tauri::WebviewWindow, paths: Vec<String>) -> R<()> {
+    if paths.is_empty() {
+        return Ok(());
+    }
+    let hwnd = window.hwnd().map_err(es)?.0 as isize; // HWND isn't Send
+    let (tx, rx) = std::sync::mpsc::channel();
+    window
+        .run_on_main_thread(move || {
+            let r = unsafe { drag_files(HWND(hwnd as *mut c_void), &paths) };
+            let _ = tx.send(r);
+        })
+        .map_err(es)?;
+    tauri::async_runtime::spawn_blocking(move || rx.recv().map_err(es)?).await.map_err(es)?
+}
+
+unsafe fn drag_files(hwnd: HWND, paths: &[String]) -> R<()> {
+    use windows::Win32::System::Com::IDataObject;
+    use windows::Win32::System::Ole::DROPEFFECT_COPY;
+    use windows::Win32::UI::Shell::{SHCreateShellItemArrayFromIDLists, SHDoDragDrop, BHID_DataObject};
+    let mut pidls = Pidls(Vec::new());
+    for p in paths {
+        let mut pidl = std::ptr::null_mut();
+        SHParseDisplayName(&HSTRING::from(p.as_str()), None, &mut pidl, 0, None).map_err(es)?;
+        pidls.0.push(pidl);
+    }
+    let ids: Vec<*const ITEMIDLIST> = pidls.0.iter().map(|p| *p as *const ITEMIDLIST).collect();
+    let data: IDataObject = SHCreateShellItemArrayFromIDLists(&ids).map_err(es)?.BindToHandler(None, &BHID_DataObject).map_err(es)?;
+    // no drop source of our own: the shell supplies the standard one (Esc cancels, drag images)
+    // a cancelled drag (DRAGDROP_S_CANCEL) is still Ok here
+    SHDoDragDrop(Some(hwnd), &data, None, DROPEFFECT_COPY).map_err(es)?;
+    Ok(())
 }
 
 struct Pidls(Vec<*mut ITEMIDLIST>);
@@ -204,6 +241,8 @@ const BLOCKED_VERBS: &[&str] = &[
     // "Give access to": the sharing handler's own verb on the submenu (no leaf shares its id), so the
     // submenu goes whole; its children ("Remove access") have no verb
     "Windows.Share",
+    // another file manager's "Open in" / "here": the owner asked for them gone from Folio's menu
+    "OpenInFilePilot", "FilePilotHere",
 ];
 
 fn blocked(verb: &str) -> bool {
@@ -746,15 +785,16 @@ pub async fn shell_menu_close(token: u64) -> R<()> {
 // ---------------------------------------------------------------- icons
 
 /// Native icons as PNG data URLs. A key is either ".ext" (icon for that file type)
-/// or a full path (files with their own icon, like .exe and .lnk).
+/// or a full path (files with their own icon, like .exe and .lnk). `big`: 256px icons for large tiles;
+/// a type with no real 256px art is left out (Windows pads its 48px icon into a corner), so the UI keeps the 48px one.
 #[tauri::command]
-pub async fn file_icons(keys: Vec<String>) -> R<HashMap<String, String>> {
+pub async fn file_icons(keys: Vec<String>, big: bool) -> R<HashMap<String, String>> {
     tauri::async_runtime::spawn_blocking(move || {
         let com = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
         let mut out = HashMap::new();
-        if let Ok(list) = unsafe { SHGetImageList::<IImageList>(SHIL_EXTRALARGE as i32) } {
+        if let Ok(list) = unsafe { SHGetImageList::<IImageList>((if big { SHIL_JUMBO } else { SHIL_EXTRALARGE }) as i32) } {
             for k in keys {
-                if let Some(png) = unsafe { icon_png(&list, &k) } {
+                if let Some(png) = unsafe { icon_png(&list, &k, big) } {
                     let url = format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(png));
                     out.insert(k, url);
                 }
@@ -769,7 +809,7 @@ pub async fn file_icons(keys: Vec<String>) -> R<HashMap<String, String>> {
     .map_err(es)?
 }
 
-unsafe fn icon_png(list: &IImageList, key: &str) -> Option<Vec<u8>> {
+unsafe fn icon_png(list: &IImageList, key: &str, big: bool) -> Option<Vec<u8>> {
     let mut sfi = SHFILEINFOW::default();
     let (name, attrs, flags) = if key.starts_with('.') {
         (format!("x{key}"), FILE_ATTRIBUTE_NORMAL, SHGFI_SYSICONINDEX | SHGFI_USEFILEATTRIBUTES)
@@ -784,12 +824,27 @@ unsafe fn icon_png(list: &IImageList, key: &str) -> Option<Vec<u8>> {
     let rgba = icon_rgba(icon);
     let _ = DestroyIcon(icon);
     let (w, h, px) = rgba?;
+    if big && drawn_extent(w, &px) <= 64 {
+        return None;
+    }
     let mut png = Vec::new();
     let mut enc = png::Encoder::new(&mut png, w, h);
     enc.set_color(png::ColorType::Rgba);
     enc.set_depth(png::BitDepth::Eight);
     enc.write_header().ok()?.write_image_data(&px).ok()?;
     Some(png)
+}
+
+/// How far right / down the visible pixels reach (RGBA, `w` wide): a small icon padded into a big canvas stays small.
+fn drawn_extent(w: u32, px: &[u8]) -> u32 {
+    let mut ext = 0;
+    for (i, p) in px.chunks_exact(4).enumerate() {
+        if p[3] > 8 {
+            let (x, y) = (i as u32 % w.max(1), i as u32 / w.max(1));
+            ext = ext.max(x + 1).max(y + 1);
+        }
+    }
+    ext
 }
 
 unsafe fn bitmap_bits(dc: windows::Win32::Graphics::Gdi::HDC, bmp: HBITMAP, w: i32, h: i32) -> Option<Vec<u8>> {
@@ -1009,6 +1064,17 @@ mod tests {
     }
 
     #[test]
+    fn padded_small_icon_is_not_big() {
+        // 256 wide canvas, one opaque pixel at (40, 30): reaches 41 across
+        let mut px = vec![0u8; 256 * 256 * 4];
+        px[(30 * 256 + 40) * 4 + 3] = 255;
+        assert_eq!(drawn_extent(256, &px), 41);
+        px[(200 * 256 + 10) * 4 + 3] = 255;
+        assert_eq!(drawn_extent(256, &px), 201);
+        assert_eq!(drawn_extent(256, &[]), 0);
+    }
+
+    #[test]
     fn labels_lose_mnemonics_and_shortcut_text() {
         assert_eq!(clean("Se&nd to"), "Send to");
         assert_eq!(clean("Tom && Jerry"), "Tom & Jerry");
@@ -1035,6 +1101,7 @@ mod tests {
         for v in [
             "open", "Open", "cut", "copy", "COPY", "paste", "pastelink", "delete", "Delete", "rename", "link", "New", "NewFolder", "newlink",
             "copyto", "moveto", "format", "rotate90", "rotate270", "WinRAR_Add", "WinRAR_EmailArc", "Windows.Share",
+            "OpenInFilePilot", "FilePilotHere",
         ] {
             assert!(blocked(v), "{v} should be blocked");
         }

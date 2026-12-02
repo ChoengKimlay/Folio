@@ -82,7 +82,7 @@
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div class="handle" onpointerdown={resize}></div>
   <!-- title bar strip under the window controls: this panel owns the window's top-right corner -->
-  <div class="ptop" data-tauri-drag-region={app.fullscreen ? undefined : ''}></div>
+  <div class="ptop" data-titlebar={app.fullscreen ? undefined : ''}></div>
   {#if !entry}
     <div class="none">{t('noSelection')}</div>
   {:else}

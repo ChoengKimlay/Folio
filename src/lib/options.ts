@@ -70,7 +70,6 @@ export const options: Opt[] = [
     choices: () => Array.from({ length: MAX_PANES }, (_, i) => ({ value: String(i + 1), label: t(('layout' + (i + 1)) as Key) })),
   },
   toggle('askTrash', 'askTrash', 'desc_askTrash'),
-  toggle('autoSizes', 'autoSizes', 'desc_autoSizes'),
   toggle('vimKeys', 'vimKeys', 'desc_vimKeys'),
   toggle('previewWrap', 'wordWrap', 'desc_previewWrap'),
   toggle('previewLines', 'lineNumbers', 'desc_previewLines'),

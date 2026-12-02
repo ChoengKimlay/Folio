@@ -4,11 +4,13 @@
   import { DRIVES, TRASH, basename, crumbs, isRoot, samePath } from '../paths'
   import {
     addTab, app, closeTab, closeTabs, copyText, duplicateTab, goBack, goForward, goToHistory, goToInput, goUp, moveTab, navigate, panes,
-    reopenTab, type MenuItem, splitPane, closePane, bookmarks, folderScope, inheritedFrom, restoreView, setDefaultView,
-    setFolderScope, toggleBookmark, selectTab, settings, startSearch, stopSearch, topPanes, ui, updateTitle, viewOf, type Pane,
+    reopenTab, type MenuItem, splitPane, closePane, movePane, bookmarks, folderScope, inheritedFrom, restoreView, setDefaultView,
+    setFolderScope, toggleBookmark, selectTab, settings, startSearch, stopSearch, topPanes, ui, updateTitle, viewOf, viewLabel, viewChanged, zoomOf, type Pane,
   } from '../store.svelte'
   import FileList from './FileList.svelte'
+  import { dockAt } from '../layout'
   import { commandItem, foldersPopup, mainMenu, runCommand, withKey } from '../commands'
+  import { formatSize } from '../format'
   import Glyph, { type GlyphName } from './Glyph.svelte'
   import Icon from './Icon.svelte'
 
@@ -23,7 +25,7 @@
   // only tab rows along the window's top edge act as title bar (drag / double-click maximise)
   const top = $derived(tops.includes(paneIdx))
   const lead = $derived(!settings.sidebar && tops[0] === paneIdx)
-  const corner = $derived(!settings.preview && tops[tops.length - 1] === paneIdx)
+  const corner = $derived(!settings.preview && !app.fullscreen && tops[tops.length - 1] === paneIdx)
   const tabGlyph = (p: string): GlyphName => (p === DRIVES ? 'pc' : p === TRASH ? 'trash' : isRoot(p) ? 'drive' : 'folder')
 
   function tabList(e: MouseEvent) {
@@ -177,11 +179,13 @@
   // ---------------------------------------------------------------- folder view / bookmark buttons
   const special = $derived(tab.path === DRIVES || tab.path === TRASH)
   const scope = $derived(folderScope(tab))
+  const dirty = $derived(viewChanged(tab))
   const marked = $derived(bookmarks.some((b) => samePath(b.path, tab.path)))
   const nameOf = (p: string) => basename(p) || p
   const scopeTip = $derived.by(() => {
     const from = inheritedFrom(tab.path)
     if (scope === 'this' || scope === 'sub') return t(scope === 'this' ? 'scopeTipThis' : 'scopeTipSub')
+    if (dirty) return t('scopeTipChanged')
     return scope === 'inherited' && from ? t('scopeTipInherited', { name: nameOf(from) }) : t('scopeTipNone')
   })
 
@@ -227,17 +231,65 @@
       'sep',
       { ...commandItem('newTab', 'tab'), label: t('openNewTab') },
       commandItem('splitRight', 'split'),
-      'sep',
-      commandItem('calcSizes', 'chart'),
     ] }
   }
 
   const cr = $derived(crumbs(tab.path))
 
+  // ---------------------------------------------------------------- move the pane by its grip
+  function gripDown(e: PointerEvent) {
+    if (e.button !== 0) return
+    e.preventDefault()
+    app.activePane = paneIdx
+    const [x0, y0] = [e.clientX, e.clientY]
+    const move = (ev: PointerEvent) => {
+      if (!app.paneDrag && Math.abs(ev.clientX - x0) + Math.abs(ev.clientY - y0) < 6) return
+      const el = document.elementFromPoint(ev.clientX, ev.clientY)?.closest<HTMLElement>('.pane')
+      const dst = el ? Number(el.dataset.pane) : null
+      app.paneDrag = {
+        src: paneIdx,
+        dst: dst === paneIdx ? null : dst,
+        where: el && dst !== paneIdx ? dockAt(el.getBoundingClientRect(), ev.clientX, ev.clientY) : 'center',
+      }
+    }
+    const end = (ev: Event) => {
+      window.removeEventListener('pointermove', move)
+      window.removeEventListener('pointerup', end)
+      window.removeEventListener('keydown', esc, true)
+      const d = app.paneDrag
+      app.paneDrag = null
+      if (ev.type === 'pointerup' && d?.dst != null) movePane(d.src, d.dst, d.where)
+    }
+    const esc = (ev: KeyboardEvent) => {
+      if (ev.key !== 'Escape') return
+      ev.preventDefault()
+      ev.stopPropagation()
+      end(ev)
+    }
+    window.addEventListener('pointermove', move)
+    window.addEventListener('pointerup', end)
+    window.addEventListener('keydown', esc, true)
+  }
+  const dropHere = $derived(app.paneDrag?.dst === paneIdx ? app.paneDrag.where : null)
+
   // ---------------------------------------------------------------- footer counts
   const c = $derived(tab.counts)
   // tree view lists expanded children too, so "shown/all" would not add up there
   const count = (shown: number, all: number) => (shown === all || viewOf(tab) === 'tree' ? `${shown}` : `${shown}/${all}`)
+  // With several panes only the active one shows its footer (and any pane still filtering or searching)
+  const footShown = $derived(settings.paneCount === 1 || active || !!tab.filter || tab.searchActive)
+  // Selected items and their size (folders once their size is known); was in the app's status bar
+  const picked = $derived.by(() => {
+    let n = 0
+    let size = 0
+    if (tab.selected.size) for (const e of tab.view) if (tab.selected.has(e.path)) {
+      n++
+      size += e.isDir ? (tab.dirSizes.get(e.path)?.size ?? 0) : e.size
+    }
+    return { n, size }
+  })
+  const zoomPct = $derived(Math.round(zoomOf(tab) * 100))
+  const label = $derived(viewLabel(tab))
 
   // Keep the active tab inside the (possibly narrow) tab strip
   function showActive(node: HTMLElement, i: number) {
@@ -267,13 +319,13 @@
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <section class="pane" data-pane={paneIdx} class:active onpointerdown={() => { if (!active) { app.activePane = paneIdx; updateTitle() } }}>
   <!-- empty space here (and in .strip between tabs) drags the window; double-click maximises (Tauri's drag region) -->
-  <div class="tabs" class:corner data-tauri-drag-region={top && !app.fullscreen ? '' : undefined}>
+  <div class="tabs" class:corner data-titlebar={top && !app.fullscreen ? '' : undefined}>
     {#if lead}
       <!-- no pane activation: the menu's pane commands act on the pane the user was in -->
       <button class="icon-btn" onpointerdown={(e) => e.stopPropagation()} onclick={mainMenu} title={t('mainMenu')} aria-label={t('mainMenu')}><Glyph name="menu" /></button>
       <button class="icon-btn" onclick={() => runCommand('toggleSidebar')} title={withKey(t('toggleSidebar'), 'toggleSidebar')}><Glyph name="sidebar" /></button>
     {/if}
-    <div class="strip" data-tauri-drag-region={top && !app.fullscreen ? '' : undefined} use:showActive={pane.active}>
+    <div class="strip" data-titlebar={top && !app.fullscreen ? '' : undefined} use:showActive={pane.active}>
       {#each pane.tabs as tb, i (tb.id)}
         <div
           class="tab"
@@ -295,7 +347,7 @@
     </div>
     <button class="icon-btn" onclick={() => addTab(paneIdx, tab.path)} title={withKey(t('newTab'), 'newTab')}><Glyph name="plus" /></button>
     <button class="icon-btn" onclick={tabList} title={t('tabList')} aria-label={t('tabList')}><Glyph name="down" /></button>
-    <div class="drag" data-tauri-drag-region={top && !app.fullscreen ? '' : undefined}></div>
+    <div class="drag" data-titlebar={top && !app.fullscreen ? '' : undefined}></div>
   </div>
 
   <div class="bar">
@@ -306,7 +358,7 @@
     <button class="icon-btn hist" disabled={!tab.canBack && !tab.canFwd} onclick={historyMenu} title={t('historyMenu')} aria-label={t('historyMenu')}><Glyph name="down" size={14} /></button>
     <span class="vsep"></span>
     {#if !special}
-      <button class="icon-btn" class:on={scope === 'this' || scope === 'sub'} onclick={scopeMenu} title={withKey(scopeTip, 'folderView')}><Glyph name={scope === 'none' ? 'lockOpen' : 'lock'} /></button>
+      <button class="icon-btn" class:on={scope === 'this' || scope === 'sub'} class:dirty onclick={scopeMenu} title={withKey(scopeTip, 'folderView')}><Glyph name={dirty ? 'lockDirty' : scope === 'none' ? 'lockOpen' : 'lock'} /></button>
       <button class="icon-btn" class:on={marked} onclick={() => toggleBookmark(tab.path)} title={withKey(t(marked ? 'bookmarkRemove' : 'bookmarkAdd'), 'bookmarkAdd')}><Glyph name="bookmark" /></button>
       <span class="vsep"></span>
     {/if}
@@ -329,6 +381,10 @@
       </div>
     {/if}
     <button class="icon-btn" onclick={moreMenu} title={t('moreActions')} aria-label={t('moreActions')}><Glyph name="vdots" /></button>
+    {#if settings.paneCount > 1}
+      <button class="icon-btn grip" onpointerdown={gripDown} title={t('movePane')} aria-label={t('movePane')}><Glyph name="grip" /></button>
+      <button class="icon-btn" onclick={() => closePane(paneIdx)} title={t('closePane')} aria-label={t('closePane')}><Glyph name="close" /></button>
+    {/if}
   </div>
 
   {#if tab.searchActive}
@@ -344,6 +400,9 @@
 
   <FileList {tab} {paneIdx} />
 
+  {#if dropHere}<div class="dock {dropHere}"></div>{/if}
+
+  {#if footShown}
   <div class="foot">
     <div class="filter" class:searching={searchMode || tab.searchActive}>
       <button class="icon-btn mode" class:on={searchMode || tab.searchActive} onclick={() => { searchMode = !searchMode; focusFilter() }} title={t('searchSub') + ' (Ctrl+Shift+F)'}>
@@ -361,15 +420,32 @@
         <span><Glyph name="tune" size={24} /></span>
       </button>
     </div>
+    <span class="info ellipsis">
+      {#if picked.n}{t('selected', { n: picked.n })}{picked.size ? ` · ${formatSize(picked.size)}` : ''}{/if}
+      {#if tab.space}<span class="dim">{picked.n ? ' · ' : ''}{t('free', { x: formatSize(tab.space.free), y: formatSize(tab.space.total) })}</span>{/if}
+    </span>
     <div class="counts">
-      <span title={t('folders')}><Glyph name="folder" size={14} />{count(c.dirs, c.dirsAll)}</span>
-      <span title={t('files')}><Glyph name="file" size={14} />{count(c.files, c.filesAll)}</span>
+      <!-- each count shows or hides its kind; at least one kind stays shown -->
+      <button class:off={!settings.showFolders} onclick={() => (settings.showFolders = !settings.showFolders || !settings.showFiles)} title={t(settings.showFolders ? 'hideFolders' : 'showFolders')}>
+        <Glyph name="folder" size={14} />{count(c.dirs, c.dirsAll)}
+      </button>
+      <button class:off={!settings.showFiles} onclick={() => (settings.showFiles = !settings.showFiles || !settings.showFolders)} title={t(settings.showFiles ? 'hideFiles' : 'showFiles')}>
+        <Glyph name="file" size={14} />{count(c.files, c.filesAll)}
+      </button>
     </div>
+    {#if tab.path !== DRIVES}
+      <button class="view-btn" class:on={!!app.viewPopup && active} onclick={() => { app.activePane = paneIdx; runCommand('viewMenu') }} title={withKey(t('viewMenu'), 'viewMenu')}>
+        <Glyph name={label === 'viewList' || label === 'viewTree' || label === 'viewDetails' ? 'list' : 'grid'} size={15} />
+        <span>{t(label)}</span><span class="pct">{zoomPct}%</span>
+      </button>
+    {/if}
   </div>
+  {/if}
 </section>
 
 <style>
   .pane {
+    position: relative;
     flex: 1;
     min-width: 0;
     min-height: 0;
@@ -470,6 +546,27 @@
   }
   .hist {
     width: 20px;
+  }
+  .grip {
+    cursor: grab;
+  }
+  /* where a dragged pane would land: half of this pane, or all of it to swap */
+  .dock {
+    position: absolute;
+    inset: 0;
+    z-index: 20;
+    pointer-events: none;
+    background: color-mix(in srgb, var(--accent) 22%, transparent);
+    border: 2px solid var(--accent);
+    border-radius: var(--radius);
+    transition: inset 0.08s ease-out;
+  }
+  .dock.left { right: 50%; }
+  .dock.right { left: 50%; }
+  .dock.top { bottom: 50%; }
+  .dock.bottom { top: 50%; }
+  .icon-btn.dirty {
+    color: var(--accent);
   }
   /* the edit input keeps the global field style; the crumbs are plain text buttons */
   .addr {
@@ -589,19 +686,60 @@
     background: color-mix(in srgb, var(--accent) 15%, transparent);
   }
   .counts {
-    margin-left: auto;
     display: flex;
     align-items: center;
-    gap: 14px;
+    gap: 2px;
     flex: none;
     color: var(--text2);
     font-size: 0.9em;
     white-space: nowrap;
   }
-  .counts span {
+  .counts button {
     display: flex;
     align-items: center;
     gap: 5px;
+    height: 28px;
+    padding: 0 6px;
+    border-radius: var(--radius);
+    color: inherit;
+  }
+  .counts button:hover {
+    background: var(--hover);
+    color: var(--text);
+  }
+  /* this kind is hidden */
+  .counts button.off {
+    color: var(--text3);
+    text-decoration: line-through;
+  }
+  .info {
+    flex: 1;
+    min-width: 0;
+    color: var(--text2);
+    font-size: 0.9em;
+    line-height: 2;
+  }
+  .dim {
+    color: var(--text3);
+  }
+  .view-btn {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    height: 28px;
+    padding: 0 8px;
+    border-radius: var(--radius);
+    color: var(--text2);
+    font-size: 0.9em;
+  }
+  .view-btn:hover,
+  .view-btn.on {
+    background: var(--hover);
+    color: var(--text);
+  }
+  .pct {
+    color: var(--accent);
   }
   .searchinfo {
     padding: 4px 14px;

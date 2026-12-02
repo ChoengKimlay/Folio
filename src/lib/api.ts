@@ -71,8 +71,8 @@ export const api = {
     invoke<void>('search_start', { id, root, query, includeHidden }),
   searchCancel: (id: number) => invoke<void>('search_cancel', { id }),
   folderSize: (path: string) => invoke<DirSize>('folder_size', { path }),
-  dirSizesStart: (paths: string[]) => invoke<number>('dir_sizes_start', { paths }),
-  dirSizesCancel: () => invoke<void>('dir_sizes_cancel'),
+  dirSizesStart: (key: string, paths: string[]) => invoke<number>('dir_sizes_start', { key, paths }),
+  dirSizesCancel: (key: string) => invoke<void>('dir_sizes_cancel', { key }),
   checkConflicts: (sources: string[], dest: string) => invoke<string[]>('check_conflicts', { sources, dest }),
   startJob: (kind: JobKind, sources: string[], dest?: string, conflict?: ConflictPolicy) =>
     invoke<number>('start_job', { kind, sources, dest: dest ?? null, conflict: conflict ?? null }),
@@ -88,7 +88,9 @@ export const api = {
   shellMenuInvoke: (token: number, id: number) => invoke<void>('shell_menu_invoke', { token, id }),
   shellMenuClose: (token: number) => invoke<void>('shell_menu_close', { token }),
   /** Keys are ".ext" or a full path; values are PNG data URLs. Windows only. */
-  fileIcons: (keys: string[]) => invoke<Record<string, string>>('file_icons', { keys }),
+  /** Windows only: drag files out to another app (OLE); resolves when dropped or cancelled. */
+  dragOut: (paths: string[]) => invoke<void>('drag_out', { paths }),
+  fileIcons: (keys: string[], big = false) => invoke<Record<string, string>>('file_icons', { keys, big }),
   /** Shell thumbnails (folders: Windows' contents preview) as PNG data URLs; paths with none are absent. Windows only. */
   thumbnails: (paths: string[], size: number) => invoke<Record<string, string>>('thumbnails', { paths, size }),
   /** Make "<name> - Shortcut.lnk" files in `dir`. Windows only. */

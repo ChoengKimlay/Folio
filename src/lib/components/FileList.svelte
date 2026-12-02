@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, tick } from 'svelte'
+  import { onMount, tick, untrack } from 'svelte'
   import { api, fileSrc, type Entry, type ShellItem } from '../api'
   import { formatCount, formatDate, formatSize, IMAGE_PREVIEW, kindOf, splitName } from '../format'
   import { t } from '../i18n.svelte'
@@ -37,7 +37,7 @@
   const depthOf = (e: Entry) => Math.max(0, e.path.split(/[\\/]/).filter(Boolean).length - baseSegs - 1)
   // Content zoom (per folder). Detail rows never go below the base height (stacked Khmer
   // glyphs would clip), so zooming out only shrinks thumbnails.
-  const zoom = $derived(zoomOf(tab.path))
+  const zoom = $derived(zoomOf(tab))
   // Row spacing only ever adds height: stacked Khmer glyphs need the default as a minimum
   const baseRow = $derived(Math.round(settings.fontSize * (2.45 + settings.rowSpacing * 0.3)))
   const rowH = $derived(Math.round(baseRow * Math.max(1, zoom)))
@@ -88,16 +88,15 @@
   const cutSet = $derived(clipboard.mode === 'cut' ? new Set(clipboard.paths) : new Set<string>())
   const showLocation = $derived((tab.searchActive || isTrash) && width > 640)
   const showType = $derived(width > 760)
-  const showDate = $derived(width > 520)
-  // Folder sizes: never on This PC, in the Recycle Bin or for search results; with automatic sizes
-  // off, only once some were calculated (Alt+R), so folders don't all read `--`
-  const sizesShown = $derived(!isDrives && !isTrash && !tab.searchActive && (settings.autoSizes || tab.dirSizes.size > 0))
+  const showDate = $derived(width > 520 && !isDrives) // drives have no date
+  // Folder sizes (always calculated): never on This PC, in the Recycle Bin or for search results
+  const sizesShown = $derived(!isDrives && !isTrash && !tab.searchActive)
   const showCounts = $derived(width > 900 && sizesShown)
   // leading checkbox column; the header's box selects all / none of the shown items
   const pick = $derived(settings.checkboxes && !isDrives)
   const picked = $derived(pick && !grid ? tab.view.reduce((n, e) => n + +tab.selected.has(e.path), 0) : 0)
   const tpl = $derived(
-    [pick && 'auto', 'minmax(140px, 1fr)', showLocation && 'var(--c-loc)', showDate && 'var(--c-mod)', showType && 'var(--c-type)', showCounts && 'var(--c-dirs) var(--c-files)', 'var(--c-size)']
+    [pick && 'auto', 'minmax(140px, 1fr)', showLocation && 'var(--c-loc)', showDate && 'var(--c-mod)', showType && 'var(--c-type)', showCounts && 'var(--c-dirs) var(--c-files)', isDrives ? 'minmax(var(--c-size), 300px)' : 'var(--c-size)']
       .filter(Boolean)
       .join(' '),
   )
@@ -117,6 +116,11 @@
       box.scrollTop = t.scrollTop
       scrollTop = t.scrollTop
     }
+  })
+
+  // Folder sizes only for the tab on screen (not every restored tab): a new folder, or after a move stopped the scans
+  $effect(() => {
+    if (tab.sizedFor !== tab.path && !tab.loading) untrack(() => calcSizes(tab, tab.dirSizes.size > 0))
   })
 
   // Filtering or new search results: keep the cursor on a visible item
@@ -163,8 +167,14 @@
     const wheel = (e: WheelEvent) => {
       if (!e.ctrlKey) return
       e.preventDefault()
-      setZoom(tab.path, zoomOf(tab.path) + (e.deltaY < 0 ? 0.1 : -0.1))
+      setZoom(tab, zoomOf(tab) + (e.deltaY < 0 ? 0.1 : -0.1))
       tab.scrollToFocus++
+      // File Pilot style: the view popup peeks over this pane, showing the zoom
+      if (!app.viewPopup && !isDrives) {
+        app.activePane = paneIdx
+        app.viewPopup = 'peek'
+      }
+      app.zoomTick++
     }
     box.addEventListener('wheel', wheel, { passive: false })
     return () => {
@@ -310,8 +320,11 @@
     if (one?.isDir) {
       items.push(
         { label: t('openNewTab'), icon: 'tab', hint: 'Ctrl+Enter', run: () => openEntry(tab, one, 'tab') },
-        { label: t('openOther'), icon: 'split', run: () => openEntry(tab, one, 'other') },
-        { label: t('newWindow'), icon: 'open', run: () => openWindow(one.path) },
+        { label: t('openIn'), icon: 'split', items: [
+          { label: t('openOther'), icon: 'split', run: () => openEntry(tab, one, 'other') },
+          { label: t('newWindow'), icon: 'open', run: () => openWindow(one.path) },
+          { label: t('openTerminal'), icon: 'terminal', run: () => api.terminal(one.path).catch(err) },
+        ] },
       )
     }
     if (one && !one.isDir) items.push({ label: t('openWith'), icon: 'app', run: () => api.openWith(one.path).catch(err) })
@@ -333,30 +346,22 @@
         { label: t('moveToOther'), icon: 'split', hint: k('moveToOther'), run: () => transfer('move', targets(tab), otherPane().tab.path) },
       )
     }
-    items.push(
-      'sep',
-      { label: t('copyPath'), icon: 'link', hint: k('copyPath'), run: () => copyText(targets(tab).join('\n')) },
-      { label: t('copyName'), icon: 'text', hint: k('copyName'), run: () => copyText(sel.map((x) => x.name).join('\n')) },
-      'sep',
-      { label: t('compress'), icon: 'zip', run: () => compressItems(tab) },
-    )
     if (sel.some((x) => x.ext === 'zip')) items.push({ label: t('extract'), icon: 'extract', run: () => extractItems(tab) })
+    const marked = one?.isDir && bookmarks.some((b) => samePath(b.path, one.path))
     items.push(
       'sep',
       { label: sel.length > 1 ? t('bulkRename') : t('rename'), icon: 'rename', hint: 'F2', run: () => startRename(tab) },
       { label: t('delete'), icon: 'trash', hint: 'Del', run: () => deleteItems(tab, false) },
-      { label: t('deletePermanent'), icon: 'trashX', hint: 'Shift+Del', danger: true, run: () => deleteItems(tab, true) },
       'sep',
-    )
-    if (one?.isDir) {
-      const marked = bookmarks.some((b) => samePath(b.path, one.path))
-      items.push(
-        { label: t('openTerminal'), icon: 'terminal', run: () => api.terminal(one.path).catch(err) },
-        { label: t(marked ? 'bookmarkRemove' : 'bookmarkAdd'), icon: 'star', run: () => toggleBookmark(one.path) },
-      )
-    }
-    items.push(
-      { label: t('reveal'), icon: 'folder', hint: k('reveal'), run: () => api.reveal(entry.path).catch(err) },
+      { label: t('copyPath'), icon: 'link', hint: k('copyPath'), run: () => copyText(targets(tab).join('\n')) },
+      // rarer actions; the menu's search box still finds them
+      { label: t('moreItems'), icon: 'dots', items: [
+        { label: t('copyName'), icon: 'text', hint: k('copyName'), run: () => copyText(sel.map((x) => x.name).join('\n')) },
+        { label: t('compress'), icon: 'zip', run: () => compressItems(tab) },
+        ...(one?.isDir ? [{ label: t(marked ? 'bookmarkRemove' : 'bookmarkAdd'), icon: 'star', run: () => toggleBookmark(one.path) } as MenuItem] : []),
+        'sep',
+        { label: t('deletePermanent'), icon: 'trashX', hint: 'Shift+Del', danger: true, run: () => deleteItems(tab, true) },
+      ] },
       { label: t('properties'), icon: 'info', hint: 'Alt+Enter', run: () => showProps(entry) },
       ...more,
     )
@@ -401,7 +406,7 @@
         'sep',
         { label: t('zoomIn'), hint: k('zoomIn'), run: () => zoomBy(0.25) },
         { label: t('zoomOut'), hint: k('zoomOut'), run: () => zoomBy(-0.25) },
-        { label: t('zoomReset'), hint: k('zoomReset'), run: () => setZoom(tab.path, 1) },
+        { label: t('zoomReset'), hint: k('zoomReset'), run: () => setZoom(tab, 1) },
         'sep',
         { label: t('toggleHidden'), checked: settings.showHidden, hint: k('toggleHidden'), run: () => (settings.showHidden = !settings.showHidden) },
         { label: t('showExt'), checked: settings.showExt, run: () => (settings.showExt = !settings.showExt) },
@@ -434,16 +439,14 @@
         label: t(('layout' + n) as Parameters<typeof t>[0]), checked: settings.paneCount === n, hint: k('layout' + n), run: () => setPaneCount(n),
         })),
       ] },
-      'sep',
-      { label: t('selectAll'), icon: 'select', hint: k('selectAll'), run: () => selectAll(tab) },
-      { label: t('selectPattern'), icon: 'select', hint: k('selectPattern'), run: () => selectByPattern(tab) },
-      { label: t('invertSelection'), hint: k('invertSelection'), run: () => invertSelection(tab) },
+      { label: t('selectMenu'), icon: 'select', items: [
+        { label: t('selectAll'), icon: 'select', hint: k('selectAll'), run: () => selectAll(tab) },
+        { label: t('selectPattern'), hint: k('selectPattern'), run: () => selectByPattern(tab) },
+        { label: t('invertSelection'), hint: k('invertSelection'), run: () => invertSelection(tab) },
+      ] },
       'sep',
       { label: t('refresh'), icon: 'refresh', hint: 'F5', run: () => refresh(tab) },
-      { label: t('calcSizes'), icon: 'chart', hint: k('calcSizes'), run: () => calcSizes(tab) },
-      'sep',
       { label: t('openTerminal'), icon: 'terminal', hint: k('openTerminal'), run: () => api.terminal(tab.path).catch(err) },
-      { label: t('bookmarkAdd'), icon: 'star', hint: k('bookmarkAdd'), run: () => toggleBookmark(tab.path) },
       { label: t('copyPath'), icon: 'link', run: () => copyText(tab.path) },
       ...(isWin ? ['sep', { label: t('moreOptions'), icon: 'dots', run: () => nativeMenu(tab, e.clientX, e.clientY, false, true) }] as MenuItem[] : []),
     ]
@@ -565,6 +568,7 @@
   class:inactive={!isActive}
   class:dim={settings.dimInactive}
   class:grid
+  class:zebra={listMode}
   bind:this={box}
   tabindex="0"
   onscroll={onScroll}
@@ -622,7 +626,7 @@
     </div>
   {/if}
 
-  <div class="spacer" style="height:{rowCount * itemH}px">
+  <div class="spacer" style="height:{rowCount * itemH}px; --rows:{rowCount * itemH}px">
     {#each visible as row, i (isHeader(row) ? '\u0000' + row.group : row.path)}
       {@const idx = start * cols + i}
       {#if isHeader(row)}
@@ -662,6 +666,13 @@
             <input class="rename" use:renameInput={entry.name} onkeydown={(e) => renameKey(e, entry)} onblur={(e) => renameBlur(e, entry)} onpointerdown={(e) => e.stopPropagation()} />
           {:else}
             <span class="ellipsis lname">{shown(entry)}</span>
+            {#if entry.isDir && sizesShown}
+              {@const n = tab.dirSizes.get(entry.path)}
+              <!-- what's inside: folders and files, counted with the folder sizes -->
+              <span class="lcount" title="{t('folders')}: {n?.dirs ?? '--'} · {t('files')}: {n?.files ?? '--'}">
+                <Glyph name="folder" size={12} />{n ? formatCount(n.dirs) : '--'}<Glyph name="file" size={12} />{n ? formatCount(n.files) : '--'}
+              </span>
+            {/if}
           {/if}
         {:else if grid}
           <!-- tile minus its 6px gap and 2 x 6px padding -->
@@ -724,7 +735,8 @@
           <div class="cell dim num ellipsis">
             {#if isDrives && driveMap.get(entry.path)}
               {@const d = driveMap.get(entry.path)!}
-              <span class="usage"><span style="width:{d.total ? 100 - (d.free / d.total) * 100 : 0}%"></span></span>
+              {@const used = d.total ? 100 - (d.free / d.total) * 100 : 0}
+              <span class="usage" class:full={used >= 90} title="{Math.round(used)}%"><span style="width:{used}%"></span></span>
             {/if}
             {sizeLabel(entry)}
           </div>
@@ -879,6 +891,11 @@
   .tile.sel {
     background: var(--sel);
   }
+  /* List view: full-width stripes behind each row of tiles, only as far as the last row */
+  .zebra .spacer {
+    background: repeating-linear-gradient(transparent 0 var(--tileh), color-mix(in srgb, var(--text) 3.5%, transparent) var(--tileh) calc(var(--tileh) * 2))
+      0 0 / 100% var(--rows) no-repeat;
+  }
   .alt:not(.sel):not(:hover) {
     background: color-mix(in srgb, var(--text) 3.5%, transparent);
   }
@@ -931,6 +948,17 @@
     flex: 1;
     min-width: 0;
     line-height: var(--tileh);
+  }
+  .lcount {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 3px;
+    color: var(--text3);
+    font-size: 0.85em;
+  }
+  .lcount :global(svg:last-of-type) {
+    margin-left: 5px;
   }
   .box {
     display: flex;
@@ -1042,12 +1070,13 @@
     color: var(--text3);
     font-size: 0.85em;
   }
+  /* track visible against every theme's row colour; red when nearly full, like Explorer */
   .usage {
     display: inline-block;
-    width: 56px;
-    height: 5px;
+    width: 72px;
+    height: 6px;
     border-radius: 3px;
-    background: var(--bg3);
+    background: color-mix(in srgb, var(--text) 22%, transparent);
     vertical-align: middle;
     margin-right: 6px;
     overflow: hidden;
@@ -1055,7 +1084,11 @@
   .usage span {
     display: block;
     height: 100%;
+    border-radius: 3px;
     background: var(--accent);
+  }
+  .usage.full span {
+    background: var(--danger);
   }
   .rename {
     flex: 1;

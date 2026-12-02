@@ -110,11 +110,11 @@ pub async fn folder_size(path: String) -> Result<DirSize, String> {
 }
 
 /// Compute sizes for many folders in the background; each result arrives as a "dir-size" event.
-/// Starting a new run cancels the previous one.
+/// Starting a new run for `key` (a tab) cancels that tab's previous run only, so panes don't stop each other.
 #[tauri::command]
-pub fn dir_sizes_start(app: AppHandle, state: State<'_, AppState>, paths: Vec<String>) -> u64 {
-    let id = state.size_gen.fetch_add(1, Ordering::SeqCst) + 1;
-    let gen = state.size_gen.clone();
+pub fn dir_sizes_start(app: AppHandle, state: State<'_, AppState>, key: String, paths: Vec<String>) -> u64 {
+    let gen = state.size_runs.lock().unwrap_or_else(|e| e.into_inner()).entry(key).or_default().clone();
+    let id = gen.fetch_add(1, Ordering::SeqCst) + 1;
     std::thread::spawn(move || {
         for p in paths {
             if gen.load(Ordering::Relaxed) != id {
@@ -129,7 +129,10 @@ pub fn dir_sizes_start(app: AppHandle, state: State<'_, AppState>, paths: Vec<St
     id
 }
 
+/// Stop tab `key`'s folder-size run, if any (also done when the tab stops watching: closed or left the folder).
 #[tauri::command]
-pub fn dir_sizes_cancel(state: State<'_, AppState>) {
-    state.size_gen.fetch_add(1, Ordering::SeqCst);
+pub fn dir_sizes_cancel(state: State<'_, AppState>, key: String) {
+    if let Some(gen) = state.size_runs.lock().unwrap_or_else(|e| e.into_inner()).remove(&key) {
+        gen.fetch_add(1, Ordering::SeqCst);
+    }
 }

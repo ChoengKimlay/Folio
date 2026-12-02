@@ -25,7 +25,24 @@
     app.viewPopup = false
     // Back to the list, unless focus already went somewhere other than the popup or the button that opened it
     const f = document.activeElement
-    if (!f || f === document.body || popup?.contains(f) || f.closest('.status .view-btn')) ui.focusList[app.activePane]()
+    if (!f || f === document.body || popup?.contains(f) || f.closest('.view-btn')) ui.focusList[app.activePane]()
+  }
+
+  // Peek (opened by Ctrl+wheel over a list, like File Pilot): no click catcher, never takes the keyboard,
+  // closes 1.2 s after the wheel stops; moving the pointer onto it turns it into the ordinary popup
+  const peek = $derived(app.viewPopup === 'peek')
+  let timer = 0
+  $effect(() => {
+    app.zoomTick
+    if (!peek) return
+    clearTimeout(timer)
+    timer = setTimeout(() => { if (app.viewPopup === 'peek') app.viewPopup = false }, 1200)
+    return () => clearTimeout(timer)
+  })
+  const zoomStep = (e: WheelEvent) => {
+    e.preventDefault()
+    setZoom(tab, zoomOf(tab) + (e.deltaY < 0 ? 0.1 : -0.1))
+    tab.scrollToFocus++
   }
 
   function pick(i: number) {
@@ -34,6 +51,8 @@
   }
 
   function onKey(e: KeyboardEvent) {
+    // a key while peeking closes it and goes on to its usual use
+    if (peek) return void (['Control', 'Shift', 'Alt', 'Meta'].includes(e.key) || (app.viewPopup = false))
     if (e.ctrlKey || e.altKey || e.metaKey) return
     switch (e.key) {
       case 'ArrowDown':
@@ -47,7 +66,7 @@
         break
       case 'ArrowRight':
       case 'ArrowLeft':
-        setZoom(tab.path, zoomOf(tab.path) + (e.key === 'ArrowRight' ? 0.05 : -0.05))
+        setZoom(tab, zoomOf(tab) + (e.key === 'ArrowRight' ? 0.05 : -0.05))
         break
       case 'Escape':
         close()
@@ -60,18 +79,24 @@
   }
 
   onMount(() => {
-    // Anchor above the status bar's view button
-    const r = document.querySelector('.status .view-btn')?.getBoundingClientRect()
+    // Anchor above the active pane's view button
+    const r = document.querySelector(`.pane[data-pane="${app.activePane}"] .view-btn`)?.getBoundingClientRect()
     if (r) pos = { right: Math.max(4, innerWidth - r.right), bottom: innerHeight - r.top + 4 }
+    const away = (e: PointerEvent) => { if (peek && !popup?.contains(e.target as Node)) app.viewPopup = false }
     window.addEventListener('keydown', onKey, true)
-    return () => window.removeEventListener('keydown', onKey, true)
+    window.addEventListener('pointerdown', away, true)
+    return () => {
+      window.removeEventListener('keydown', onKey, true)
+      window.removeEventListener('pointerdown', away, true)
+    }
   })
 </script>
 
 <!-- click, not pointerdown: the click must not land on the view button after the catcher is gone (it would reopen) -->
 <!-- svelte-ignore a11y_no_static_element_interactions, a11y_click_events_have_key_events -->
-<div class="catch" onclick={close} oncontextmenu={(e) => { e.preventDefault(); close() }}></div>
-<div class="popup" bind:this={popup} style="right:{pos.right}px; bottom:{pos.bottom}px">
+{#if !peek}<div class="catch" onclick={close} oncontextmenu={(e) => { e.preventDefault(); close() }}></div>{/if}
+<!-- svelte-ignore a11y_no_static_element_interactions -->
+<div class="popup" bind:this={popup} style="right:{pos.right}px; bottom:{pos.bottom}px" onwheel={zoomStep} onpointerenter={() => { if (peek) app.viewPopup = true }}>
   <div class="rows" role="menu">
     {#each ROWS as [id, glyph], i}
       <button role="menuitemradio" aria-checked={current === i} class:current={current === i} class:active={active === i} onpointerenter={() => (active = i)} onclick={() => pick(i)}>
@@ -81,16 +106,19 @@
       </button>
     {/each}
   </div>
+  <div class="zoom">
+  <span class="pct">{Math.round(zoomOf(tab) * 100)}%</span>
   <input
     type="range"
     min={ZOOM_MIN}
     max={ZOOM_MAX}
     step="0.05"
-    value={zoomOf(tab.path)}
-    oninput={(e) => setZoom(tab.path, +e.currentTarget.value)}
-    title="{t('zoom')} {Math.round(zoomOf(tab.path) * 100)}%"
+    value={zoomOf(tab)}
+    oninput={(e) => setZoom(tab, +e.currentTarget.value)}
+    title="{t('zoom')} {Math.round(zoomOf(tab) * 100)}%"
     aria-label={t('zoom')}
   />
+  </div>
 </div>
 
 <style>
@@ -147,8 +175,23 @@
   kbd {
     margin-left: 14px;
   }
+  .zoom {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 4px;
+  }
+  .pct {
+    min-width: 40px;
+    padding-top: 6px;
+    text-align: center;
+    font-size: 0.85em;
+    color: var(--accent);
+    font-variant-numeric: tabular-nums;
+  }
   /* vertical slider, largest at the top */
   input[type='range'] {
+    flex: 1;
     writing-mode: vertical-lr;
     direction: rtl;
     width: 20px;

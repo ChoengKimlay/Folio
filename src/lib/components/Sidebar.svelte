@@ -9,7 +9,6 @@
   import { mainMenu, runCommand, withKey } from '../commands'
   import Glyph, { type GlyphName } from './Glyph.svelte'
   import Icon from './Icon.svelte'
-  import FolderTree from './FolderTree.svelte'
 
   const current = $derived(activeTab()?.path ?? '')
 
@@ -131,7 +130,7 @@
 
 <aside class="side" style="width:{settings.sidebarWidth}px">
   <!-- title bar part over the sidebar: its empty space drags the window -->
-  <div class="head" data-tauri-drag-region={app.fullscreen ? undefined : ''}>
+  <div class="head" data-titlebar={app.fullscreen ? undefined : ''}>
     <button class="icon-btn" onclick={mainMenu} title={t('mainMenu')} aria-label={t('mainMenu')}><Glyph name="menu" /></button>
     <button class="icon-btn" onclick={() => runCommand('toggleSidebar')} title={withKey(t('toggleSidebar'), 'toggleSidebar')}><Glyph name="sidebar" /></button>
   </div>
@@ -212,11 +211,6 @@
           </button>
         {/each}
       {/if}
-    {/if}
-
-    {#if !m}
-      {@render head('folders', 'folders', 'folder')}
-      {#if open('folders')}<FolderTree />{/if}
     {/if}
   </div>
   <!-- svelte-ignore a11y_no_static_element_interactions -->

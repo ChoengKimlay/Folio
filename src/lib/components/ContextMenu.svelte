@@ -155,7 +155,7 @@
 </script>
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
-<div class="catch" onpointerdown={close} oncontextmenu={(e) => { e.preventDefault(); close() }}></div>
+<div class="catch" onpointerdown={close} onwheel={close} oncontextmenu={(e) => { e.preventDefault(); close() }}></div>
 {#each levels as L, li (L.id)}
   <div class="menu" class:searchable={search && !li} role="menu" bind:this={els[li]} use:fit={li} style="left:{L.x}px; top:{L.y}px{L.max ? `; max-height:${L.max}px` : ''}">
     {#if search && !li}

@@ -15,7 +15,8 @@ use std::sync::{Arc, Mutex};
 
 pub struct AppState {
     pub search_gen: Arc<AtomicU64>,
-    pub size_gen: Arc<AtomicU64>,
+    /// folder-size scans, one per tab key: a newer run for the key (or a cancel) stops the older one
+    pub size_runs: Mutex<HashMap<String, Arc<AtomicU64>>>,
     pub next_job: AtomicU64,
     pub jobs: Arc<Mutex<HashMap<u64, Arc<AtomicBool>>>>,
     pub watchers: Mutex<HashMap<String, notify::RecommendedWatcher>>,
@@ -26,7 +27,7 @@ pub fn run() {
     tauri::Builder::default()
         .manage(AppState {
             search_gen: Arc::new(AtomicU64::new(0)),
-            size_gen: Arc::new(AtomicU64::new(0)),
+            size_runs: Mutex::new(HashMap::new()),
             next_job: AtomicU64::new(0),
             jobs: Arc::new(Mutex::new(HashMap::new())),
             watchers: Mutex::new(HashMap::new()),
@@ -67,6 +68,8 @@ pub fn run() {
             shell::shell_menu_close,
             #[cfg(windows)]
             shell::file_icons,
+            #[cfg(windows)]
+            shell::drag_out,
             #[cfg(windows)]
             shell::thumbnails,
             #[cfg(windows)]

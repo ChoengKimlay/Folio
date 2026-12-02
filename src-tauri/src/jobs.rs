@@ -119,6 +119,13 @@ pub fn start_job(
     if dest.as_deref().is_some_and(|d| !fix_path(d).is_absolute()) {
         return Err("Invalid destination".into());
     }
+    if kind == JobKind::Move {
+        // a folder-size scan holds handles inside the folders it walks, and Windows won't rename a folder
+        // with open handles inside: stop the scans so a same-drive move stays a rename (the UI restarts them after)
+        for (_, gen) in state.size_runs.lock().unwrap_or_else(|e| e.into_inner()).drain() {
+            gen.fetch_add(1, Ordering::SeqCst);
+        }
+    }
     let id = state.next_job.fetch_add(1, Ordering::SeqCst) + 1;
     let cancel = Arc::new(AtomicBool::new(false));
     state.jobs.lock().unwrap().insert(id, cancel.clone());
@@ -253,7 +260,21 @@ fn run_transfer(cx: &mut Ctx, kind: JobKind, srcs: &[PathBuf], dest: &Path, poli
             let can_rename = !target.exists() || (target.is_file() && src.is_file());
             if can_rename {
                 // rename replaces an existing file in one step; deleting it first would lose it if the rename then failed
-                if fs::rename(src, &target).is_ok() {
+                // a just-cancelled size scan may hold its handle a moment longer: retry briefly before copying
+                let mut renamed = false;
+                for i in 0..4 {
+                    match fs::rename(src, &target) {
+                        Ok(()) => {
+                            renamed = true;
+                            break;
+                        }
+                        // ERROR_NOT_SAME_DEVICE: another drive, only a copy will do
+                        Err(e) if e.raw_os_error() == Some(17) => break,
+                        Err(_) if i < 3 => std::thread::sleep(std::time::Duration::from_millis(100)),
+                        Err(_) => {}
+                    }
+                }
+                if renamed {
                     let (mut b, mut i) = (0, 0);
                     scan(&target, &mut b, &mut i);
                     cx.p.done_bytes += b;
