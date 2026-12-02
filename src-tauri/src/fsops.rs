@@ -357,15 +357,23 @@ pub struct RenamePair {
     name: String,
 }
 
+#[derive(serde::Serialize)]
+pub struct BulkRenamed {
+    errors: Vec<String>,
+    /// [old path, final path] per renamed item: a name taken outside the batch gets a "(2)" name
+    done: Vec<(String, String)>,
+}
+
 /// Two-phase rename so that swaps like a->b, b->a work.
 #[tauri::command]
-pub async fn bulk_rename(items: Vec<RenamePair>) -> R<Vec<String>> {
+pub async fn bulk_rename(items: Vec<RenamePair>) -> R<BulkRenamed> {
     blocking(move || {
         for it in &items {
             validate_name(&it.name)?;
         }
         let mut errors = Vec::new();
-        let mut staged: Vec<(PathBuf, PathBuf)> = Vec::new();
+        let mut done = Vec::new();
+        let mut staged: Vec<(PathBuf, PathBuf, String)> = Vec::new();
         for (i, it) in items.iter().enumerate() {
             let src = PathBuf::from(&it.path);
             let Some(parent) = src.parent() else { continue };
@@ -374,21 +382,22 @@ pub async fn bulk_rename(items: Vec<RenamePair>) -> R<Vec<String>> {
             }
             let tmp = parent.join(format!(".folio-rename-{}-{i}", std::process::id()));
             match fs::rename(&src, &tmp) {
-                Ok(_) => staged.push((tmp, parent.join(it.name.trim()))),
+                Ok(_) => staged.push((tmp, parent.join(it.name.trim()), it.path.clone())),
                 Err(e) => errors.push(format!("{}: {e}", it.path)),
             }
         }
-        for (tmp, dst) in staged {
+        for (tmp, dst, old) in staged {
             let final_dst = if dst.exists() {
                 unique_path(dst.parent().unwrap(), &dst.file_name().unwrap().to_string_lossy())
             } else {
                 dst
             };
-            if let Err(e) = fs::rename(&tmp, &final_dst) {
-                errors.push(format!("{}: {e}", final_dst.to_string_lossy()));
+            match fs::rename(&tmp, &final_dst) {
+                Ok(()) => done.push((old, final_dst.to_string_lossy().into_owned())),
+                Err(e) => errors.push(format!("{}: {e}", final_dst.to_string_lossy())),
             }
         }
-        Ok(errors)
+        Ok(BulkRenamed { errors, done })
     })
     .await
 }

@@ -359,6 +359,16 @@ const en = {
   showFiles: 'Show files',
   scopeTipChanged: 'View changed, not saved: save it for this folder or as the default',
   movePane: 'Drag to move this pane; drop on another pane’s side or middle (swap)',
+  undo: 'Undo',
+  redo: 'Redo',
+  undone: 'Undone',
+  redone: 'Redone',
+  nothingToUndo: 'Nothing to undo',
+  nothingToRedo: 'Nothing to redo',
+  undoGone: 'Can’t undo: the items are no longer in the Recycle Bin',
+  recentlyClosed: 'Recently closed',
+  searchTabs: 'Search tabs…',
+  undoChanged: 'Can’t undo: it has changed since',
 }
 
 type Dict = typeof en
@@ -722,6 +732,16 @@ const km: Dict = {
   showFiles: 'បង្ហាញឯកសារ',
   scopeTipChanged: 'ទិដ្ឋភាពបានប្ដូរ តែមិនទាន់រក្សាទុក៖ រក្សាទុកសម្រាប់ថតនេះ ឬជាលំនាំដើម',
   movePane: 'អូសដើម្បីផ្លាស់ទីផ្ទាំងនេះ ទម្លាក់លើជ្រុងនៃផ្ទាំងផ្សេង ឬកណ្ដាលវា (ប្ដូរគ្នា)',
+  undo: 'មិនធ្វើវិញ',
+  redo: 'ធ្វើឡើងវិញ',
+  undone: 'បានមិនធ្វើវិញ',
+  redone: 'បានធ្វើឡើងវិញ',
+  nothingToUndo: 'គ្មានអ្វីត្រូវមិនធ្វើវិញទេ',
+  nothingToRedo: 'គ្មានអ្វីត្រូវធ្វើឡើងវិញទេ',
+  undoGone: 'មិនអាចមិនធ្វើវិញបានទេ៖ ធាតុទាំងនោះលែងនៅក្នុងធុងសំរាមហើយ',
+  recentlyClosed: 'ទើបបិទ',
+  searchTabs: 'ស្វែងរកផ្ទាំង…',
+  undoChanged: 'មិនអាចមិនធ្វើវិញបានទេ៖ វាបានផ្លាស់ប្ដូរតាំងពីពេលនោះ',
 }
 
 export type Lang = 'en' | 'km'

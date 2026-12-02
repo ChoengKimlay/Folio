@@ -3,7 +3,7 @@
   import { api } from '../api'
   import { t } from '../i18n.svelte'
   import { basename, join, parent } from '../paths'
-  import { activeTab, app, refresh, toast } from '../store.svelte'
+  import { activeTab, app, recordOp, refresh, toast } from '../store.svelte'
 
   const paths = app.bulkRename!
   // dates for {date} / {mdate} / {cdate}, as YYYY-MM-DD (sorts well and is valid in file names)
@@ -66,8 +66,10 @@
   async function apply() {
     if (!valid) return
     try {
-      const errors = await api.bulkRename(changed.map((r) => ({ path: r.path, name: r.name })))
-      if (errors.length) toast(errors.slice(0, 3).join('\n'), 'error')
+      const r = await api.bulkRename(changed.map((r) => ({ path: r.path, name: r.name })))
+      if (r.errors.length) toast(r.errors.slice(0, 3).join('\n'), 'error')
+      // the paths each item really got, "(2)" names included
+      if (r.done.length) recordOp({ kind: 'rename', pairs: r.done })
     } catch (e) {
       toast(String(e), 'error')
     }

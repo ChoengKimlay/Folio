@@ -290,3 +290,32 @@ kbd {
   justify-content: flex-end;
   padding: 12px 16px 14px;
 }
+
+/* ---- motion (File Pilot's "Animations"): short fades so hover, selection and popups don't snap */
+button,
+.item,
+.tile {
+  transition: background-color 0.09s ease-out, color 0.09s ease-out, box-shadow 0.09s ease-out;
+}
+@keyframes pop-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+}
+@keyframes fade-in {
+  from {
+    opacity: 0.3;
+  }
+}
+.modal {
+  animation: pop-in 0.12s ease-out;
+}
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}

@@ -4,7 +4,7 @@
   import { DRIVES, TRASH, basename, crumbs, isRoot, samePath } from '../paths'
   import {
     addTab, app, closeTab, closeTabs, copyText, duplicateTab, goBack, goForward, goToHistory, goToInput, goUp, moveTab, navigate, panes,
-    reopenTab, type MenuItem, splitPane, closePane, movePane, bookmarks, folderScope, inheritedFrom, restoreView, setDefaultView,
+    reopenTab, closedTabs, type MenuItem, splitPane, closePane, movePane, bookmarks, folderScope, inheritedFrom, restoreView, setDefaultView,
     setFolderScope, toggleBookmark, selectTab, settings, startSearch, stopSearch, topPanes, ui, updateTitle, viewOf, viewLabel, viewChanged, zoomOf, type Pane,
   } from '../store.svelte'
   import FileList from './FileList.svelte'
@@ -28,15 +28,31 @@
   const corner = $derived(!settings.preview && !app.fullscreen && tops[tops.length - 1] === paneIdx)
   const tabGlyph = (p: string): GlyphName => (p === DRIVES ? 'pc' : p === TRASH ? 'trash' : isRoot(p) ? 'drive' : 'folder')
 
+  /** File Pilot's Search Tabs: every pane's tabs (this pane's first), then recently closed ones; type to search */
   function tabList(e: MouseEvent) {
     const r = (e.currentTarget as HTMLElement).getBoundingClientRect()
-    app.menu = { x: r.left, y: r.bottom, items: pane.tabs.map((tb, i) => ({
-      label: tb.title,
-      icon: tabGlyph(tb.path),
-      hint: tb.path === DRIVES || tb.path === TRASH ? undefined : tb.path,
-      checked: i === pane.active,
-      run: () => selectTab(paneIdx, i),
-    })) }
+    const where = (p: string) => (p === DRIVES || p === TRASH ? undefined : p)
+    const order = [paneIdx, ...panes.map((_, i) => i).filter((i) => i !== paneIdx && i < settings.paneCount)]
+    const open: MenuItem[] = order.flatMap((pi, n) => [
+      ...(n > 0 && panes[pi].tabs.length ? ['sep' as const] : []),
+      ...panes[pi].tabs.map((tb, i): MenuItem => ({
+        label: tb.title, icon: tabGlyph(tb.path), hint: where(tb.path), checked: pi === paneIdx && i === panes[pi].active, run: () => selectTab(pi, i),
+      })),
+    ])
+    // newest first, each folder once
+    const seen = new Set<string>()
+    const closed = closedTabs.toReversed().filter((p) => !seen.has(p.toLowerCase()) && seen.add(p.toLowerCase())).slice(0, 10)
+    const reopen = (p: string): MenuItem => ({
+      label: p === DRIVES ? t('thisPC') : p === TRASH ? t('recycleBin') : nameOf(p), icon: 'refresh', hint: where(p),
+      run: () => {
+        closedTabs.splice(closedTabs.lastIndexOf(p), 1)
+        addTab(paneIdx, p)
+      },
+    })
+    app.menu = { x: r.left, y: r.bottom, search: true, placeholder: t('searchTabs'), items: [
+      ...open,
+      ...(closed.length ? ['sep' as const, { label: t('recentlyClosed'), disabled: true } as MenuItem, ...closed.map(reopen)] : []),
+    ] }
   }
 
   // ---------------------------------------------------------------- address bar

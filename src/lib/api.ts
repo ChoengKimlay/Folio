@@ -49,6 +49,8 @@ export type JobDone = {
   cancelled: boolean
   dest: string | null
   sources: string[]
+  /** [source, result] per item that fully succeeded; result is "" for the Recycle Bin */
+  done: [string, string][]
 }
 
 export const api = {
@@ -62,7 +64,8 @@ export const api = {
   createFolder: (parent: string, name: string) => invoke<string>('create_folder', { parent, name }),
   createFile: (parent: string, name: string) => invoke<string>('create_file', { parent, name }),
   rename: (path: string, newName: string) => invoke<string>('rename_path', { path, newName }),
-  bulkRename: (items: { path: string; name: string }[]) => invoke<string[]>('bulk_rename', { items }),
+  /** `done`: [old path, final path] per renamed item (a name taken outside the batch gets "(2)") */
+  bulkRename: (items: { path: string; name: string }[]) => invoke<{ errors: string[]; done: [string, string][] }>('bulk_rename', { items }),
   open: (path: string) => invoke<void>('open_path', { path }),
   openWith: (path: string) => invoke<void>('open_with', { path }),
   reveal: (path: string) => invoke<void>('reveal_in_system', { path }),
@@ -96,8 +99,8 @@ export const api = {
   /** Make "<name> - Shortcut.lnk" files in `dir`. Windows only. */
   createShortcuts: (targets: string[], dir: string) => invoke<string[]>('create_shortcuts', { targets, dir }),
   binList: () => invoke<BinItem[]>('bin_list'),
-  /** Returns one message per item that couldn't be restored */
-  binRestore: (ids: string[]) => invoke<string[]>('bin_restore', { ids }),
+  /** Returns [id, message] per item that couldn't be restored */
+  binRestore: (ids: string[]) => invoke<[string, string][]>('bin_restore', { ids }),
   binPurge: (ids: string[]) => invoke<void>('bin_purge', { ids }),
 }
 

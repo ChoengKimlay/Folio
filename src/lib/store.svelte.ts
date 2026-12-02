@@ -318,7 +318,8 @@ export const app = $state({
   /** search: the root menu gets a search row (file list menus only) */
   /** `up`: y is the anchor's top edge and the menu opens above it */
   /** `onclose`: runs once the menu is gone, however it closed */
-  menu: null as null | { x: number; y: number; items: MenuItem[]; search?: boolean; up?: boolean; onclose?: () => void },
+  /** `placeholder`: the search box's text, when the menu is searchable */
+  menu: null as null | { x: number; y: number; items: MenuItem[]; search?: boolean; placeholder?: string; up?: boolean; onclose?: () => void },
   dialog: null as null | DialogState,
   drag: null as null | { paths: string[]; x: number; y: number; target: string | null; copy: boolean },
   /** Flash jump: hint label -> item, and the letters typed so far */
@@ -356,7 +357,7 @@ export const sys = $state({ drives: [] as Drive[], places: [] as Place[] })
 export const clipboard = $state({ mode: 'copy' as 'copy' | 'cut', paths: [] as string[] })
 export const jobs: Record<number, JobProgress> = $state({})
 export const toasts: { id: number; text: string; kind: 'info' | 'error' }[] = $state([])
-const closedTabs: string[] = []
+export const closedTabs: string[] = []
 
 export const activePane = () => panes[app.activePane]
 export const activeTab = () => activePane().tab
@@ -728,6 +729,8 @@ export function addTab(paneIdx: number, path: string, activate = true) {
 
 export function closeTab(paneIdx: number, idx: number) {
   const pane = panes[paneIdx]
+  // the last tab of one of several panes closes the pane (File Pilot); the only pane keeps a tab
+  if (pane.tabs.length === 1 && settings.paneCount > 1) return closePane(paneIdx)
   const [tab] = pane.tabs.splice(idx, 1)
   if (tab) {
     api.unwatch(tab.id).catch(() => {})
@@ -1013,6 +1016,7 @@ export async function newFolder(tab: Tab) {
   if (tab.path === DRIVES || tab.path === TRASH || tab.searchActive) return
   try {
     const p = await api.createFolder(tab.path, t('defaultFolder'))
+    recordOp({ kind: 'create', path: p })
     await refresh(tab)
     selectOnly(tab, p)
     tab.scrollToFocus++
@@ -1026,6 +1030,7 @@ export async function newFile(tab: Tab) {
   if (tab.path === DRIVES || tab.path === TRASH || tab.searchActive) return
   try {
     const p = await api.createFile(tab.path, t('defaultFile'))
+    recordOp({ kind: 'create', path: p })
     await refresh(tab)
     selectOnly(tab, p)
     tab.scrollToFocus++
@@ -1051,6 +1056,7 @@ export async function commitRename(tab: Tab, path: string, newName: string) {
   if (!name || name === basename(path)) return
   try {
     const np = await api.rename(path, name)
+    recordOp({ kind: 'rename', pairs: [[path, np]] })
     await refresh(tab)
     if (tab.searchActive) {
       tab.searchResults = tab.searchResults.map((e) => (e.path === path ? { ...e, name, path: np } : e))
@@ -1060,6 +1066,158 @@ export async function commitRename(tab: Tab, path: string, newName: string) {
     toast(errText(e), 'error')
   }
 }
+
+// ------------------------------------------------------------------ undo / redo
+
+/** A finished file operation, as undo sees it. Paths are [before, after]; `trash` items carry when they went to the bin (ms). */
+export type Op =
+  | { kind: 'rename' | 'move'; pairs: [string, string][] }
+  | { kind: 'copy'; made: string[] }
+  | { kind: 'trash'; items: [string, number][] }
+  | { kind: 'restore'; paths: string[] }
+  | { kind: 'create'; path: string }
+
+// Session only. Undoing never deletes for good: copies and new items go to the Recycle Bin, moves go back
+// through the conflict prompt. Each undo does the inverse operation, whose own record lands on the other stack.
+// Replaced (overwritten or merged) items are never recorded: undo can't tell them from what was there.
+const undoStack: Op[] = []
+const redoStack: Op[] = []
+type Replay = { first: string; mode: 'undo' | 'redo'; names?: Map<string, string> }
+/** Jobs started by undo / redo, recognised on job-done by their first source */
+const replays: Replay[] = []
+/** an undo / redo step is running: the next waits (key repeat must not overlap them) */
+let stepping = false
+
+/** Remember an operation: a new one (`mode` null) drops the redo history. */
+export function recordOp(op: Op, mode: 'undo' | 'redo' | null = null) {
+  if (mode === 'undo') redoStack.push(op)
+  else {
+    undoStack.push(op)
+    if (!mode) redoStack.length = 0
+  }
+  if (undoStack.length > 50) undoStack.shift()
+}
+
+const dropReplay = (r: Replay) => {
+  const i = replays.indexOf(r)
+  if (i >= 0) replays.splice(i, 1)
+}
+
+async function jobUndo(d: JobDone) {
+  const replay = replays.find((r) => d.sources.some((s) => samePath(s, r.first))) ?? null
+  if (replay) dropReplay(replay)
+  const mode = replay?.mode ?? null
+  const done = d.done ?? []
+  if (!done.length) return
+  // a move back whose item got a "(2)" name on its way out takes its old name again, when that's free
+  for (const pair of done) {
+    const want = replay?.names?.get(pair[0].toLowerCase())
+    if (want && want !== basename(pair[1])) pair[1] = await api.rename(pair[1], want).catch(() => pair[1])
+  }
+  if (d.kind === 'move') recordOp({ kind: 'move', pairs: done }, mode)
+  else if (d.kind === 'copy') recordOp({ kind: 'copy', made: done.map((x) => x[1]) }, mode)
+  else if (d.kind === 'trash') recordOp({ kind: 'trash', items: done.map(([p, at]) => [p, Number(at) || 0]) }, mode)
+}
+
+async function replayJob(kind: 'trash', paths: string[], mode: 'undo' | 'redo') {
+  if (!paths.length) return
+  const r: Replay = { first: paths[0], mode }
+  replays.push(r)
+  try {
+    await api.startJob(kind, paths)
+  } catch (e) {
+    dropReplay(r) // never started: it must not claim someone else's job later
+    throw e
+  }
+}
+
+/** Do the inverse of `op`. */
+async function revert(op: Op, mode: 'undo' | 'redo') {
+  switch (op.kind) {
+    case 'rename': {
+      if (op.pairs.length === 1) {
+        const [before, after] = op.pairs[0]
+        const np = await api.rename(after, basename(before)) // refuses when the old name is taken again
+        recordOp({ kind: 'rename', pairs: [[after, np]] }, mode)
+      } else {
+        // the paths each item really got ("(2)" when its old name is taken now), not the planned ones
+        const r = await api.bulkRename(op.pairs.map(([b, a]) => ({ path: a, name: basename(b) })))
+        if (r.done.length) recordOp({ kind: 'rename', pairs: r.done }, mode)
+        if (r.errors.length) throw new Error(r.errors.slice(0, 3).join('\n'))
+      }
+      for (const [b] of op.pairs) refreshPath(parent(b) ?? b)
+      return
+    }
+    case 'move': {
+      // back to each item's old folder, through the usual conflict prompt
+      const byDir = new Map<string, string[]>()
+      for (const [b, a] of op.pairs) {
+        const dir = parent(b)
+        if (dir) byDir.set(dir, [...(byDir.get(dir) ?? []), a])
+      }
+      // lowercased current path -> the name it had before the move
+      const names = new Map(op.pairs.map(([b, a]) => [a.toLowerCase(), basename(b)]))
+      for (const [dir, items] of byDir) {
+        const r: Replay = { first: items[0], mode, names }
+        replays.push(r)
+        if (!(await transfer('move', items, dir))) dropReplay(r)
+      }
+      return
+    }
+    case 'copy':
+      return replayJob('trash', op.made, mode)
+    case 'restore':
+      return replayJob('trash', op.paths, mode)
+    case 'create': {
+      // only while still empty: what the user put in it since is theirs (and a drive without a bin deletes for good)
+      const e = await api.stat(op.path)
+      if (e.isDir ? (await api.listDir(op.path)).length : e.size) throw new Error(t('undoChanged'))
+      return replayJob('trash', [op.path], mode)
+    }
+    case 'trash': {
+      // the bin entry deleted at the recorded time (to the second), so an older one with the same path stays put
+      const bin = await api.binList()
+      const ids: string[] = []
+      const byId = new Map<string, string>()
+      for (const [p, at] of op.items) {
+        const same = bin.filter((it) => samePath(join(it.originalParent, it.name), p))
+        const hit = at
+          ? same.filter((it) => Math.abs(it.deletedMs - at) <= 3000).sort((a, b) => Math.abs(a.deletedMs - at) - Math.abs(b.deletedMs - at))[0]
+          : same.sort((a, b) => b.deletedMs - a.deletedMs)[0]
+        if (hit) {
+          ids.push(hit.id)
+          byId.set(hit.id, p)
+        }
+      }
+      if (!ids.length) throw new Error(t('undoGone'))
+      const failed = await api.binRestore(ids)
+      const bad = new Set(failed.map(([id]) => id))
+      const restored = ids.filter((id) => !bad.has(id)).map((id) => byId.get(id)!)
+      if (restored.length) recordOp({ kind: 'restore', paths: restored }, mode)
+      refreshPath(TRASH)
+      for (const p of byId.values()) refreshPath(parent(p) ?? p)
+      if (failed.length) throw new Error(failed.slice(0, 3).map(([, m]) => m).join('\n'))
+      return
+    }
+  }
+}
+
+async function step(mode: 'undo' | 'redo') {
+  if (stepping || replays.length) return // the last step's job hasn't finished: held Ctrl+Z must not stack them
+  const op = (mode === 'undo' ? undoStack : redoStack).pop()
+  if (!op) return toast(t(mode === 'undo' ? 'nothingToUndo' : 'nothingToRedo'))
+  stepping = true
+  try {
+    await revert(op, mode)
+    toast(t(mode === 'undo' ? 'undone' : 'redone'))
+  } catch (e) {
+    toast(errText(e), 'error')
+  } finally {
+    stepping = false
+  }
+}
+export const undo = () => step('undo')
+export const redo = () => step('redo')
 
 export function toggleBookmark(path: string) {
   if (path === DRIVES) return
@@ -1267,8 +1425,8 @@ export async function restoreItems(tab: Tab) {
   const sel = targetEntries(tab)
   if (tab.path !== TRASH || !sel.length) return
   try {
-    const errors = await api.binRestore(sel.map((e) => e.path))
-    if (errors.length) toast(errors.slice(0, 3).join('\n'), 'error')
+    const failed = await api.binRestore(sel.map((e) => e.path))
+    if (failed.length) toast(failed.slice(0, 3).map(([, m]) => m).join('\n'), 'error')
     else toast(t('restored', { n: sel.length }))
   } catch (e) {
     toast(errText(e), 'error')
@@ -1561,6 +1719,7 @@ function listenEvents() {
   listen<JobDone>('job-done', (e) => {
     const d = e.payload
     delete jobs[d.id]
+    jobUndo(d)
     // a move stops every size scan (they would block its rename): the shown tabs start theirs again
     if (d.kind === 'move') for (const tab of allTabs()) tab.sizedFor = ''
     if (d.kind === 'trash') refreshPath(TRASH)

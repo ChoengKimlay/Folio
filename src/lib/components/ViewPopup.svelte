@@ -128,6 +128,7 @@
     z-index: 60;
   }
   .popup {
+    animation: pop-in 0.1s ease-out;
     position: fixed;
     z-index: 61;
     display: flex;

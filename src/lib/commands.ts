@@ -7,7 +7,7 @@ import { t } from './i18n.svelte'
 import { collator } from './format'
 import { DRIVES, TRASH, driveTitle, isInside, isWin, parent, samePath } from './paths'
 import {
-  activePane, activeTab, addTab, app, closeTab, closeTabs, compressItems, duplicateTab, shiftTab, copyText, copyToClipboard,
+  activePane, activeTab, addTab, app, undo, redo, closeTab, closeTabs, compressItems, duplicateTab, shiftTab, copyText, copyToClipboard,
   deleteItems, extractItems, flashKey, goBack, goForward, goUp, invertSelection, MAX_PANES, newFile,
   newFolder, openEntry, otherPane, paste, refresh, reopenTab, selectAll, selectByPattern, selectOnly,
   selectRange, selectTab, setPaneCount, setZoom, settings, stepFont, zoomOf, showProps, startFlash, startRename, stopSearch,
@@ -29,6 +29,8 @@ export const commands: Command[] = [
   { id: 'newTab', label: 'newTab', keys: ['Ctrl+T'], run: () => addTab(app.activePane, tab().path) },
   { id: 'closeTab', label: 'closeTab', keys: ['Ctrl+W', 'Ctrl+F4'], run: () => closeTab(app.activePane, activePane().active) },
   { id: 'reopenTab', label: 'reopenTab', keys: ['Ctrl+Shift+T'], run: reopenTab },
+  { id: 'undo', label: 'undo', keys: ['Ctrl+Z'], run: undo },
+  { id: 'redo', label: 'redo', keys: ['Ctrl+Y', 'Ctrl+Shift+Z'], run: redo },
   { id: 'nextTab', keys: ['Ctrl+Tab', 'Ctrl+PageDown'], run: () => cycleTab(1) },
   { id: 'prevTab', keys: ['Ctrl+Shift+Tab', 'Ctrl+PageUp'], run: () => cycleTab(-1) },
   ...[1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => ({

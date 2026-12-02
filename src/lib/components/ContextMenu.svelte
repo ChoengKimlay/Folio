@@ -11,7 +11,7 @@
 
   const menu = app.menu!
   // `root` is the live (proxied) list: items appended after opening (Windows shell items) show up
-  const { x: ox, y: oy, items: root, search, up } = menu
+  const { x: ox, y: oy, items: root, search, placeholder, up } = menu
   let nextId = 0
   let levels: Level[] = $state([{ id: nextId++, items: root, x: ox, y: oy, active: -1 }])
   const els: HTMLDivElement[] = []
@@ -161,7 +161,7 @@
     {#if search && !li}
       <div class="find">
         <span class="ic"><Glyph name="search" size={15} /></span>
-        <input bind:this={input} value={q} oninput={(e) => setQuery(e.currentTarget.value)} placeholder={t('searchMenu') + '…'} aria-label={t('searchMenu')} spellcheck="false" />
+        <input bind:this={input} value={q} oninput={(e) => setQuery(e.currentTarget.value)} placeholder={placeholder ?? t('searchMenu') + '…'} aria-label={t('searchMenu')} spellcheck="false" />
         <button class="clear" onclick={close} aria-label={t('close')}><span><Glyph name="close" size={24} /></span></button>
       </div>
     {/if}
@@ -199,6 +199,7 @@
     z-index: 60;
   }
   .menu {
+    animation: pop-in 0.1s ease-out;
     position: fixed;
     z-index: 61;
     min-width: 230px;

@@ -51,6 +51,8 @@ struct Done {
     cancelled: bool,
     dest: Option<String>,
     sources: Vec<String>,
+    /// [source, result] for each item that fully succeeded (result: where a copy/move put it, "" for trash), for undo
+    done: Vec<(String, String)>,
 }
 
 pub(crate) struct Ctx {
@@ -62,6 +64,8 @@ pub(crate) struct Ctx {
     /// Every failure, including those past the 50 kept in `errors`. A move only deletes its
     /// source when this didn't change, so it must never stop counting.
     failed: u64,
+    /// see `Done::done`
+    pub(crate) done: Vec<(String, String)>,
 }
 
 impl Ctx {
@@ -140,6 +144,7 @@ pub fn start_job(
             last: Instant::now(),
             errors: Vec::new(),
             failed: 0,
+            done: Vec::new(),
         };
         let srcs: Vec<PathBuf> = sources.iter().map(PathBuf::from).collect();
         let dest_path = dest.as_deref().map(fix_path);
@@ -156,8 +161,11 @@ pub fn start_job(
                     }
                     cx.p.current = s.to_string_lossy().into_owned();
                     cx.tick(false);
-                    if let Err(e) = trash::delete(s) {
-                        cx.err(s, e);
+                    // when it went to the bin (ms), so undo restores this entry and not an older one with the same path
+                    let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+                    match trash::delete(s) {
+                        Ok(()) => cx.done.push((s.to_string_lossy().into_owned(), at.to_string())),
+                        Err(e) => cx.err(s, e),
                     }
                     cx.p.done_items += 1;
                 }
@@ -185,7 +193,7 @@ pub fn start_job(
         cx.tick(true);
         jobs.lock().unwrap().remove(&id);
         let cancelled = cx.cancelled();
-        let _ = app.emit("job-done", Done { id, kind, errors: cx.errors, cancelled, dest, sources });
+        let _ = app.emit("job-done", Done { id, kind, errors: cx.errors, cancelled, dest, sources, done: cx.done });
     });
     Ok(id)
 }
@@ -254,6 +262,8 @@ fn run_transfer(cx: &mut Ctx, kind: JobKind, srcs: &[PathBuf], dest: &Path, poli
                 (false, Conflict::Overwrite) => {}
             }
         }
+        // replacing or merging into something that was there: undo can't tell it apart, so it isn't recorded
+        let existed = target.exists();
 
         if kind == JobKind::Move {
             // Fast path: same volume rename
@@ -275,6 +285,9 @@ fn run_transfer(cx: &mut Ctx, kind: JobKind, srcs: &[PathBuf], dest: &Path, poli
                     }
                 }
                 if renamed {
+                    if !existed {
+                        cx.done.push((src.to_string_lossy().into_owned(), target.to_string_lossy().into_owned()));
+                    }
                     let (mut b, mut i) = (0, 0);
                     scan(&target, &mut b, &mut i);
                     cx.p.done_bytes += b;
@@ -288,10 +301,12 @@ fn run_transfer(cx: &mut Ctx, kind: JobKind, srcs: &[PathBuf], dest: &Path, poli
         let failed_before = cx.failed;
         // durable: data must be on disk before a move deletes its source
         copy_tree(cx, src, &target, policy == Conflict::Overwrite, kind == JobKind::Move);
-        if kind == JobKind::Move && !cx.cancelled() && cx.failed == failed_before {
-            let r = if src.is_dir() { fs::remove_dir_all(src) } else { fs::remove_file(src) };
-            if let Err(e) = r {
-                cx.err(src, e);
+        if !cx.cancelled() && cx.failed == failed_before {
+            let r = if kind == JobKind::Move { if src.is_dir() { fs::remove_dir_all(src) } else { fs::remove_file(src) } } else { Ok(()) };
+            match r {
+                Ok(()) if !existed => cx.done.push((src.to_string_lossy().into_owned(), target.to_string_lossy().into_owned())),
+                Ok(()) => {}
+                Err(e) => cx.err(src, e),
             }
         }
     }
@@ -405,6 +420,7 @@ mod tests {
             last: Instant::now(),
             errors: Vec::new(),
             failed: 0,
+            done: Vec::new(),
         }
     }
 
@@ -539,6 +555,33 @@ mod tests {
         drop(held);
         assert!(src.join("a_other.txt").exists(), "source deleted after a failed copy");
         assert!(src.join("z_locked.txt").exists());
+    }
+
+    #[test]
+    fn done_lists_where_each_item_went() {
+        let d = dir("done");
+        fs::write(d.join("a.txt"), "a").unwrap();
+        fs::create_dir(d.join("out")).unwrap();
+        fs::write(d.join("out").join("a.txt"), "old").unwrap();
+        let mut cx = ctx();
+        run_transfer(&mut cx, JobKind::Copy, &[d.join("a.txt")], &d.join("out"), Conflict::Rename);
+        // "keep both" gave it another name: undo must see that name, not out.txt
+        assert_eq!(cx.done.len(), 1);
+        assert_eq!(cx.done[0].0, d.join("a.txt").to_string_lossy());
+        assert_ne!(cx.done[0].1, d.join("out").join("a.txt").to_string_lossy());
+        assert!(Path::new(&cx.done[0].1).exists());
+        let mut cx = ctx();
+        run_transfer(&mut cx, JobKind::Move, &[d.join("a.txt")], &d.join("out"), Conflict::Skip);
+        assert!(cx.done.is_empty(), "a skipped item isn't done");
+        // replacing what was there: undo would trash or move the destination's own contents, so it isn't recorded
+        fs::create_dir_all(d.join("src").join("Photos")).unwrap();
+        fs::write(d.join("src").join("Photos").join("new.jpg"), "n").unwrap();
+        fs::create_dir_all(d.join("out").join("Photos")).unwrap();
+        fs::write(d.join("out").join("Photos").join("old.jpg"), "o").unwrap();
+        let mut cx = ctx();
+        run_transfer(&mut cx, JobKind::Copy, &[d.join("src").join("Photos")], &d.join("out"), Conflict::Overwrite);
+        assert!(d.join("out").join("Photos").join("new.jpg").exists());
+        assert!(cx.done.is_empty(), "a merge into an existing folder isn't done");
     }
 
     #[test]

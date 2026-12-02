@@ -61,19 +61,21 @@ pub async fn bin_list() -> R<Vec<BinItem>> {
 
 /// Put items back where they were deleted from. Returns a message per item that couldn't be restored.
 #[tauri::command]
-pub async fn bin_restore(ids: Vec<String>) -> R<Vec<String>> {
+/// Returns [id, message] for each item that couldn't be restored.
+pub async fn bin_restore(ids: Vec<String>) -> R<Vec<(String, String)>> {
     tauri::async_runtime::spawn_blocking(move || {
         let mut errors = Vec::new();
         // One at a time, so a name clash only keeps that one item in the bin.
         // shortcut: trash checks that the original path is free, then moves with FOF_NO_UI ("yes to all"); a file
         // created in that instant would be replaced. Upgrade to our own IFileOperation with FOF_RENAMEONCOLLISION if it matters.
         for item in find(&ids)? {
+            let id = item.id.to_string_lossy().into_owned();
             match os_limited::restore_all([item]) {
                 Ok(()) => {}
                 Err(trash::Error::RestoreCollision { path, .. }) => {
-                    errors.push(format!("{}: already exists, left in the Recycle Bin", path.to_string_lossy()))
+                    errors.push((id, format!("{}: already exists, left in the Recycle Bin", path.to_string_lossy())))
                 }
-                Err(e) => errors.push(e.to_string()),
+                Err(e) => errors.push((id, e.to_string())),
             }
         }
         Ok(errors)

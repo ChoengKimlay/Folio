@@ -123,11 +123,14 @@
     if (tab.sizedFor !== tab.path && !tab.loading) untrack(() => calcSizes(tab, tab.dirSizes.size > 0))
   })
 
-  // Filtering or new search results: keep the cursor on a visible item
+  // Filtering, deleting, new search results: keep the cursor on a visible item, where it was (not back at the top)
+  let focusIdx = 0
   $effect(() => {
     const v = tab.view
     const f = tab.focus
-    if (v.length && (f == null || !v.some((e) => e.path === f))) tab.focus = v[0].path
+    const i = f == null ? -1 : v.findIndex((e) => e.path === f)
+    if (i >= 0) focusIdx = i
+    else if (v.length) tab.focus = v[Math.min(focusIdx, v.length - 1)].path
   })
 
   // Keep the focused item in view
@@ -141,8 +144,11 @@
     const row = grid ? Math.floor(i / cols) : i > 0 && isHeader(rows[i - 1]) ? i - 1 : i
     const top = row * itemH
     const viewH = box.clientHeight - headerH
-    if (top < box.scrollTop) box.scrollTop = top
-    else if (top + itemH > box.scrollTop + viewH) box.scrollTop = top + itemH - viewH
+    const to = top < box.scrollTop ? top : top + itemH > box.scrollTop + viewH ? top + itemH - viewH : null
+    if (to === null) return
+    // glide a short way (File Pilot's animations); jump far ones, and when Windows asks for less motion
+    const near = Math.abs(to - box.scrollTop) < viewH * 2 && !matchMedia('(prefers-reduced-motion: reduce)').matches
+    box.scrollTo({ top: to, behavior: near ? 'smooth' : 'instant' })
   })
 
   onMount(() => {
@@ -221,6 +227,15 @@
     }
   }
 
+  /** File Pilot's "act on press": a double-click opens on its second press, not after the release */
+  function pressOpen(e: MouseEvent, entry: Entry) {
+    if (e.button !== 0 || e.detail !== 2 || e.ctrlKey || e.shiftKey || e.altKey || tab.renaming === entry.path) return
+    // drop the pending press: its release would select the old path in the folder just opened
+    press = null
+    window.removeEventListener('pointermove', move)
+    openEntry(tab, entry)
+  }
+
   function up() {
     if (press?.defer) selectOnly(tab, press.path)
     press = null
@@ -231,7 +246,99 @@
     app.activePane = paneIdx
     if (e.target === e.currentTarget || (e.target as HTMLElement).classList.contains('spacer')) {
       if (e.button === 0 && !e.ctrlKey && !e.shiftKey) tab.selected = new Set()
+      // not on the scrollbar, which belongs to the list element too
+      if (e.button === 0 && e.clientX < box.getBoundingClientRect().left + box.clientWidth && !isDrives) startMarquee(e)
     }
+  }
+
+  // ---------------------------------------------------------------- rectangle selection (drag on empty space)
+  let spacerEl: HTMLDivElement | undefined = $state()
+  /** in spacer coordinates; `fade`: released, fading out */
+  let marquee: { x: number; y: number; w: number; h: number; fade: boolean } | null = $state(null)
+
+  function startMarquee(e: PointerEvent) {
+    const base = e.ctrlKey ? new Set(tab.selected) : new Set<string>()
+    const at = (x: number, y: number) => {
+      const r = spacerEl!.getBoundingClientRect()
+      return [x - r.left, y - r.top]
+    }
+    const [x0, y0] = at(e.clientX, e.clientY)
+    let last = { x: e.clientX, y: e.clientY }
+    let live = false
+    let raf = 0
+    const update = () => {
+      const [x1, y1] = at(last.x, last.y)
+      const x = Math.min(x0, x1), y = Math.min(y0, y1), w = Math.abs(x1 - x0), h = Math.abs(y1 - y0)
+      marquee = { x, y, w, h, fade: false }
+      const s = new Set(base)
+      // only the rows the box spans, not the whole folder
+      const r0 = Math.max(0, Math.floor(y / itemH))
+      const r1 = Math.min(rowCount - 1, Math.floor((y + h) / itemH))
+      for (let r = r0; r <= r1; r++) {
+        if (!grid) {
+          const row = rows[r]
+          if (row && !isHeader(row)) s.add(row.path)
+          continue
+        }
+        for (let c = 0; c < cols; c++) {
+          const left = c * tileW + 6
+          const it = tab.view[r * cols + c]
+          if (it && left < x + w && left + tileW - 6 > x && r * tileH + tileH - 6 > y) s.add(it.path)
+        }
+      }
+      tab.selected = s
+    }
+    // keep scrolling while the pointer is held above or below the list
+    const tick = () => {
+      const b = box.getBoundingClientRect()
+      const d = last.y < b.top + headerH ? last.y - b.top - headerH : last.y > b.bottom ? last.y - b.bottom : 0
+      if (d) {
+        box.scrollTop += Math.max(-40, Math.min(40, d / 2))
+        update()
+      }
+      raf = requestAnimationFrame(tick)
+    }
+    const move = (ev: PointerEvent) => {
+      last = { x: ev.clientX, y: ev.clientY }
+      if (!live && Math.abs(ev.clientX - e.clientX) + Math.abs(ev.clientY - e.clientY) < 5) return
+      if (!live) {
+        live = true
+        raf = requestAnimationFrame(tick)
+      }
+      update()
+    }
+    const up = () => {
+      window.removeEventListener('pointermove', move)
+      cancelAnimationFrame(raf)
+      if (!marquee) return
+      marquee.fade = true
+      setTimeout(() => { if (marquee?.fade) marquee = null }, 160)
+    }
+    window.addEventListener('pointermove', move)
+    window.addEventListener('pointerup', up, { once: true })
+  }
+
+  // ---------------------------------------------------------------- drag across checkboxes (File Pilot)
+  /** while the button is held after pressing a checkbox: the state rows the pointer crosses get */
+  let paint: boolean | null = null
+  function paintRow(entry: Entry, on: boolean) {
+    const s = new Set(tab.selected)
+    if (on) s.add(entry.path)
+    else s.delete(entry.path)
+    tab.selected = s
+    tab.focus = entry.path
+    tab.anchor = entry.path
+  }
+  function paintStart(e: PointerEvent, entry: Entry) {
+    e.stopPropagation()
+    if (e.button !== 0) return
+    paint = !tab.selected.has(entry.path)
+    paintRow(entry, paint)
+    if (!isActive) {
+      app.activePane = paneIdx
+      updateTitle()
+    }
+    window.addEventListener('pointerup', () => { paint = null; box?.focus() }, { once: true })
   }
 
   function aux(e: MouseEvent, entry: Entry) {
@@ -626,7 +733,9 @@
     </div>
   {/if}
 
-  <div class="spacer" style="height:{rowCount * itemH}px; --rows:{rowCount * itemH}px">
+  {#key tab.path}
+  <div class="spacer" bind:this={spacerEl} style="height:{rowCount * itemH}px; --rows:{rowCount * itemH}px">
+    {#if marquee}<div class="marquee" class:fade={marquee.fade} style="left:{marquee.x}px; top:{marquee.y}px; width:{marquee.w}px; height:{marquee.h}px"></div>{/if}
     {#each visible as row, i (isHeader(row) ? '\u0000' + row.group : row.path)}
       {@const idx = start * cols + i}
       {#if isHeader(row)}
@@ -654,7 +763,8 @@
           : `transform:translateY(${idx * rowH}px)`}
         data-drop={entry.isDir && !isDrives && !isTrash ? entry.path : undefined}
         onpointerdown={(e) => down(e, entry)}
-        ondblclick={() => openEntry(tab, entry)}
+        onmousedown={(e) => pressOpen(e, entry)}
+        onpointerenter={() => { if (paint !== null) paintRow(entry, paint) }}
         onauxclick={(e) => aux(e, entry)}
         oncontextmenu={(e) => rowMenu(e, entry)}
         title={grid ? entry.name : undefined}
@@ -697,7 +807,8 @@
         {:else}
           {#if pick}
             <div class="cell box">
-              <input type="checkbox" class="pick" checked={sel} onpointerdown={(e) => e.stopPropagation()} onmousedown={(e) => e.preventDefault()} onclick={(e) => { e.stopPropagation(); toggleOne(entry); if (!isActive) { app.activePane = paneIdx; updateTitle() } box?.focus() }} aria-label={entry.name} />
+              <!-- the press sets the state (and starts a drag across checkboxes); the click only keeps the keyboard path -->
+              <input type="checkbox" class="pick" checked={sel} onpointerdown={(e) => paintStart(e, entry)} onmousedown={(e) => e.preventDefault()} onclick={(e) => { e.stopPropagation(); if (e.detail) e.preventDefault(); else toggleOne(entry); box?.focus() }} aria-label={entry.name} />
             </div>
           {/if}
           <div class="cell name">
@@ -745,6 +856,7 @@
       {/if}
     {/each}
   </div>
+  {/key}
 
   {#if !tab.view.length}
     <div class="empty">
@@ -773,6 +885,8 @@
   .spacer {
     position: relative;
     min-height: 100%;
+    /* a newly opened folder fades in rather than swapping in one frame */
+    animation: fade-in 0.12s ease-out;
   }
   .row {
     display: grid;
@@ -1100,6 +1214,33 @@
   /* grid */
   .grid .spacer {
     margin-top: 6px;
+  }
+  /* items glide to new places when a filter, sort, resize or zoom moves them (File Pilot's layout animation) */
+  .item,
+  .tile,
+  button.group {
+    transition: transform 0.14s ease-out, background-color 0.09s ease-out, box-shadow 0.09s ease-out;
+  }
+  /* newly shown icons and thumbnails fade in */
+  .thumb > :global(*) {
+    animation: thumb-in 0.18s ease-out;
+  }
+  @keyframes thumb-in {
+    from {
+      opacity: 0;
+    }
+  }
+  .marquee {
+    position: absolute;
+    z-index: 3;
+    pointer-events: none;
+    border: 1px solid var(--accent);
+    border-radius: 3px;
+    background: color-mix(in srgb, var(--accent) 14%, transparent);
+    transition: opacity 0.15s ease-out;
+  }
+  .marquee.fade {
+    opacity: 0;
   }
   .tile {
     position: absolute;
